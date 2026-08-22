@@ -106,6 +106,104 @@ def accuracy_metrics(cm: pd.DataFrame) -> dict:
     }
 
 
+def area_weighted_metrics(
+    cm: pd.DataFrame,
+    mapped_proportions: dict[str, float],
+) -> dict:
+    """Calculate Olofsson et al. (2014) poststratified estimators."""
+    column_classes = list(cm.columns)
+    row_classes = list(cm.index)
+
+    raw_weights = {}
+    for class_name in column_classes:
+        raw_weight = float(mapped_proportions.get(class_name, 0.0))
+        raw_weights[class_name] = raw_weight if raw_weight > 0 else 0.0
+
+    weight_total = sum(raw_weights.values())
+    weights = {
+        class_name: (
+            float(raw_weights[class_name] / weight_total) if weight_total else 0.0
+        )
+        for class_name in column_classes
+    }
+
+    column_totals = cm.sum(axis=0).astype(float)
+    proportions = pd.DataFrame(0.0, index=cm.index, columns=cm.columns)
+    for class_name in column_classes:
+        column_total = float(column_totals[class_name])
+        if weights[class_name] > 0 and column_total > 0:
+            proportions[class_name] = (
+                cm[class_name].astype(float) * weights[class_name] / column_total
+            )
+
+    diagonal_proportions = {
+        class_name: (
+            float(proportions.at[class_name, class_name])
+            if class_name in proportions.index
+            else 0.0
+        )
+        for class_name in column_classes
+    }
+    overall_accuracy = float(sum(diagonal_proportions.values()))
+
+    producer_accuracy = {}
+    for class_name in row_classes:
+        estimated_proportion = float(proportions.loc[class_name].sum())
+        correct_proportion = (
+            float(proportions.at[class_name, class_name])
+            if class_name in proportions.columns
+            else 0.0
+        )
+        producer_accuracy[class_name] = (
+            float(correct_proportion / estimated_proportion)
+            if estimated_proportion
+            else None
+        )
+
+    user_accuracy = {}
+    for class_name in column_classes:
+        if weights[class_name] == 0:
+            user_accuracy[class_name] = None
+            continue
+
+        column_total = float(column_totals[class_name])
+        correct = (
+            float(cm.at[class_name, class_name]) if class_name in cm.index else 0.0
+        )
+        user_accuracy[class_name] = (
+            float(correct / column_total) if column_total else None
+        )
+
+    variance = 0.0
+    for class_name in column_classes:
+        column_total = float(column_totals[class_name])
+        class_accuracy = user_accuracy[class_name]
+        if weights[class_name] == 0 or column_total <= 1 or class_accuracy is None:
+            continue
+        variance += (
+            weights[class_name] ** 2
+            * class_accuracy
+            * (1 - class_accuracy)
+            / (column_total - 1)
+        )
+
+    return {
+        "overall_accuracy": overall_accuracy,
+        "overall_accuracy_se": float(np.sqrt(variance)),
+        "producer_accuracy": producer_accuracy,
+        "user_accuracy": user_accuracy,
+        "weights": weights,
+        "unweighted_classes": [
+            class_name for class_name in column_classes if weights[class_name] == 0
+        ],
+        "unassessed_classes": [
+            class_name
+            for class_name, mapped_proportion in mapped_proportions.items()
+            if mapped_proportion > 0 and class_name not in cm.columns
+        ],
+    }
+
+
 def validate_map(
     run_dir: Path,
     points_csv: Path,
@@ -126,6 +224,16 @@ def validate_map(
     cm.to_csv(validation_dir / "confusion_matrix.csv")
 
     metrics = accuracy_metrics(cm)
+    areas_path = run_dir / "areas.csv"
+    area_weighted = None
+    if areas_path.exists():
+        areas_df = pd.read_csv(areas_path)
+        mapped_proportions = {
+            row["name"]: float(row["pct"]) / 100
+            for _, row in areas_df.loc[areas_df["code"].notna()].iterrows()
+        }
+        area_weighted = area_weighted_metrics(cm, mapped_proportions)
+
     n_points = len(sampled)
     n_unsampled = int(sampled["predicted_label"].isna().sum())
     reference = (
@@ -144,6 +252,8 @@ def validate_map(
             "independence holds only if the map was trained without these points"
         ),
     }
+    if area_weighted is not None:
+        payload["area_weighted"] = area_weighted
     (validation_dir / "accuracy.json").write_text(
         json.dumps(payload, indent=2) + "\n",
         encoding="utf-8",
@@ -151,6 +261,13 @@ def validate_map(
 
     print(f"Overall accuracy: {metrics['overall_accuracy']:.4f}")
     print(f"Kappa: {metrics['kappa']:.4f}")
+    if area_weighted is not None:
+        print(
+            f"Area-weighted OA: {area_weighted['overall_accuracy']:.4f} "
+            f"(SE {area_weighted['overall_accuracy_se']:.4f})"
+        )
+    else:
+        print("areas.csv not found; skipping area-weighted metrics")
     per_class = pd.DataFrame.from_dict(metrics["per_class"], orient="index")
     per_class.index.name = "class"
     print(per_class.to_string())
