@@ -27,6 +27,13 @@ def spatial_train_holdout_split(
     holdout_fraction: float = 0.2,
     cell_deg: float = 0.5,
     seed: int = 42,
+    *,
+    min_holdout_cells: int = 3,
+    max_cell_share: float = 0.25,
+    max_class_share: float = 0.25,
+    min_train_share: float = 0.5,
+    concentrated_train_share: float = 0.7,
+    concentrated_cells: int = 5,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Split sits-schema points by spatial grid cell into train and holdout sets."""
     longitudes = np.floor(df["longitude"].to_numpy(dtype=float) / cell_deg).astype(int)
@@ -55,7 +62,15 @@ def spatial_train_holdout_split(
     label_counts = df["label"].value_counts().to_dict()
     eligible_labels = sorted(label for label, count in label_counts.items() if count >= 5)
     label_positions = {label: labels == label for label in eligible_labels}
+    label_cells = {
+        label: {
+            row_cells[position]
+            for position in np.flatnonzero(label_positions[label])
+        }
+        for label in eligible_labels
+    }
     point_assignments = np.full(len(df), -1, dtype=np.int8)
+    point_level_labels = set()
 
     def current_holdout_mask(
         cells_in_holdout: set[tuple[int, int]],
@@ -69,6 +84,19 @@ def spatial_train_holdout_split(
         mask[overridden] = point_assignments[overridden].astype(bool)
         return mask
 
+    def assign_point_level(label: str) -> None:
+        row_positions = np.flatnonzero(label_positions[label])
+        fallback_seed = int.from_bytes(
+            hashlib.sha256(f"{seed}:{label}".encode()).digest()[:8], "little"
+        )
+        shuffled_positions = np.random.default_rng(fallback_seed).permutation(row_positions)
+        holdout_size = max(
+            1, min(len(row_positions) - 1, round(holdout_fraction * len(row_positions)))
+        )
+        point_assignments[row_positions] = 0
+        point_assignments[shuffled_positions[:holdout_size]] = 1
+        point_level_labels.add(label)
+
     for label in eligible_labels:
         holdout_mask = current_holdout_mask(holdout_cells)
         positions = label_positions[label]
@@ -77,13 +105,10 @@ def spatial_train_holdout_split(
         if in_holdout and in_train:
             continue
 
-        label_cells = {
-            cell
-            for cell, positions in cell_rows.items()
-            if any(labels[position] == label for position in positions)
-        }
         candidate_cells = (
-            label_cells - holdout_cells if not in_holdout else label_cells & holdout_cells
+            label_cells[label] - holdout_cells
+            if not in_holdout
+            else label_cells[label] & holdout_cells
         )
         candidate_ranks = []
         for cell in candidate_cells:
@@ -127,20 +152,72 @@ def spatial_train_holdout_split(
                 holdout_cells.remove(best_cell)
             continue
 
-        row_positions = np.flatnonzero(positions)
-        fallback_seed = int.from_bytes(
-            hashlib.sha256(f"{seed}:{label}".encode()).digest()[:8], "little"
-        )
-        shuffled_positions = np.random.default_rng(fallback_seed).permutation(row_positions)
-        holdout_size = max(
-            1, min(len(row_positions) - 1, round(holdout_fraction * len(row_positions)))
-        )
-        point_assignments[row_positions] = 0
-        point_assignments[shuffled_positions[:holdout_size]] = 1
+        assign_point_level(label)
         print(
             f"spatial independence not achieved for {label}: all points in "
-            f"{len(label_cells)} cell(s); using point-level split"
+            f"{len(label_cells[label])} cell(s); using point-level split"
         )
+
+    for label in eligible_labels:
+        if label in point_level_labels:
+            continue
+
+        holdout_mask = current_holdout_mask(holdout_cells)
+        positions = label_positions[label]
+        holdout_positions = np.flatnonzero(positions & holdout_mask)
+        holdout_count = len(holdout_positions)
+        train_count = label_counts[label] - holdout_count
+        train_share = train_count / label_counts[label]
+
+        reason = None
+        if train_share < min_train_share:
+            reason = f"train share {train_share:.2f} < {min_train_share:.2f}"
+        elif (
+            len(label_cells[label]) <= concentrated_cells
+            and train_share < concentrated_train_share
+        ):
+            reason = (
+                f"train share {train_share:.2f} < {concentrated_train_share:.2f}"
+            )
+
+        holdout_cell_counts: dict[tuple[int, int], int] = {}
+        for position in holdout_positions:
+            cell = row_cells[position]
+            holdout_cell_counts[cell] = holdout_cell_counts.get(cell, 0) + 1
+        if reason is None and len(holdout_cell_counts) < min_holdout_cells:
+            reason = (
+                f"holdout spans {len(holdout_cell_counts)} cell(s) "
+                f"(<{min_holdout_cells})"
+            )
+        if reason is None:
+            largest_cell_share = max(holdout_cell_counts.values()) / holdout_count
+            if largest_cell_share > max_cell_share:
+                reason = (
+                    f"one cell holds {largest_cell_share:.2f} of holdout "
+                    f"(>{max_cell_share:.2f})"
+                )
+
+        if reason is not None:
+            print(
+                f"split guard violated for {label}: {train_count} train / "
+                f"{holdout_count} holdout ({reason}); using point-level split"
+            )
+            assign_point_level(label)
+
+    for label in eligible_labels:
+        holdout_mask = current_holdout_mask(holdout_cells)
+        total_holdout = int(holdout_mask.sum())
+        label_holdout = int((holdout_mask & label_positions[label]).sum())
+        class_share = label_holdout / total_holdout
+        if class_share <= max_class_share:
+            continue
+
+        print(
+            f"split guard violated for {label}: {label_holdout} of {total_holdout} "
+            f"holdout points ({class_share:.2f} > {max_class_share:.2f}); using "
+            "point-level split"
+        )
+        assign_point_level(label)
 
     holdout_mask = current_holdout_mask(holdout_cells)
     for label in sorted(label_counts):

@@ -275,23 +275,24 @@ def test_merge_review_frames_combines_sorts_and_preserves_missing_points():
 
 def _spatial_split_frame() -> pd.DataFrame:
     rows = []
-    for longitude in (-55.25, -54.75, -54.25, -53.75, -53.25):
+    for cell_index in range(20):
+        longitude = -55.25 + cell_index * 0.5
         rows.extend(
             [
                 {"longitude": longitude, "latitude": -20.25, "label": "Cerrado"},
-                {"longitude": longitude + 0.01, "latitude": -20.24, "label": "Cerrado"},
-                {"longitude": longitude + 0.02, "latitude": -20.23, "label": "Pasture"},
-                {"longitude": longitude + 0.03, "latitude": -20.22, "label": "Pasture"},
+                {"longitude": longitude + 0.01, "latitude": -20.24, "label": "Pasture"},
+                {"longitude": longitude + 0.02, "latitude": -20.23, "label": "Soybean"},
+                {"longitude": longitude + 0.03, "latitude": -20.22, "label": "Corn"},
             ]
         )
     rows.extend(
-        {"longitude": -52.75 + offset, "latitude": -20.25, "label": "Rare"}
+        {"longitude": -45.25 + offset, "latitude": -20.25, "label": "Rare"}
         for offset in (0.0, 0.01, 0.02)
     )
     return pd.DataFrame(rows)
 
 
-def test_spatial_train_holdout_split_is_deterministic_and_stratified():
+def test_spatial_train_holdout_split_is_deterministic_and_stratified(capsys):
     frame = _spatial_split_frame()
 
     first_train, first_holdout = spatial_train_holdout_split(frame, seed=42)
@@ -305,6 +306,13 @@ def test_spatial_train_holdout_split_is_deterministic_and_stratified():
             assert label in set(first_holdout["label"])
     assert (first_train["label"] == "Rare").sum() == 3
     assert "Rare" not in set(first_holdout["label"])
+    assert "split guard violated" not in capsys.readouterr().out
+    assert set(np.floor(first_holdout["longitude"] / 0.5).astype(int)) == {
+        -101,
+        -99,
+        -96,
+        -95,
+    }
 
 
 def test_spatial_train_holdout_split_keeps_grid_cells_disjoint_and_approximately_sized():
@@ -335,6 +343,81 @@ def _cell_rows(label: str, longitude: float, count: int) -> list[dict]:
         }
         for index in range(count)
     ]
+
+
+def _to_sugarcane_split_frame() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            *_spatial_split_frame().to_dict("records"),
+            *_cell_rows("Sugarcane", -55.45, 27),
+            *_cell_rows("Sugarcane", -54.45, 173),
+        ]
+    )
+
+
+def test_spatial_split_guard_reassigns_class_with_too_little_train_data(capsys):
+    frame = _to_sugarcane_split_frame()
+
+    train, holdout = spatial_train_holdout_split(frame, seed=6)
+
+    assert (train["label"] == "Sugarcane").sum() == 160
+    assert (holdout["label"] == "Sugarcane").sum() == 40
+    assert (
+        "split guard violated for Sugarcane: 27 train / 173 holdout "
+        "(train share 0.14 < 0.50); using point-level split"
+    ) in capsys.readouterr().out
+
+
+def test_spatial_split_guard_reassigns_cell_concentrated_holdout(capsys):
+    rows = []
+    for cell_index in range(70):
+        longitude = -70.25 + cell_index * 0.5
+        for label in ("Alpha", "Beta", "Gamma", "Delta"):
+            rows.extend(_cell_rows(label, longitude, 1))
+    for cell_index, count in enumerate((71, 1, 1, 25, 24, 24)):
+        rows.extend(_cell_rows("Cerrado", -70.25 + cell_index * 0.5, count))
+    frame = pd.DataFrame(rows)
+
+    train, holdout = spatial_train_holdout_split(frame, seed=19727)
+
+    assert (train["label"] == "Cerrado").sum() == 117
+    assert (holdout["label"] == "Cerrado").sum() == 29
+    assert (
+        "split guard violated for Cerrado: 73 train / 73 holdout "
+        "(one cell holds 0.97 of holdout (>0.25)); using point-level split"
+    ) in capsys.readouterr().out
+
+
+def test_spatial_split_guard_reduces_oversized_class_share(capsys):
+    rows = []
+    for cell_index in range(20):
+        longitude = -60.25 + cell_index * 0.5
+        for label in ("Alpha", "Beta", "Gamma", "Delta"):
+            rows.extend(_cell_rows(label, longitude, 3))
+    for cell_index in range(10):
+        rows.extend(_cell_rows("Dominant", -60.25 + cell_index * 0.5, 10))
+    frame = pd.DataFrame(rows)
+
+    train, holdout = spatial_train_holdout_split(frame, seed=311)
+
+    dominant_holdout = (holdout["label"] == "Dominant").sum()
+    assert (train["label"] == "Dominant").sum() == 80
+    assert dominant_holdout == 20
+    assert dominant_holdout / len(holdout) < 0.45
+    assert (
+        "split guard violated for Dominant: 40 of 88 holdout points "
+        "(0.45 > 0.25); using point-level split"
+    ) in capsys.readouterr().out
+
+
+def test_spatial_split_guard_fallback_is_deterministic():
+    frame = _to_sugarcane_split_frame()
+
+    first_train, first_holdout = spatial_train_holdout_split(frame, seed=6)
+    second_train, second_holdout = spatial_train_holdout_split(frame, seed=6)
+
+    pd.testing.assert_frame_equal(first_train, second_train)
+    pd.testing.assert_frame_equal(first_holdout, second_holdout)
 
 
 def test_spatial_split_falls_back_for_classes_colocated_in_one_cell(capsys):
@@ -371,7 +454,14 @@ def test_spatial_split_uses_safe_whole_cell_remedy_when_available(capsys):
         ]
     )
 
-    train, holdout = spatial_train_holdout_split(frame, seed=42)
+    train, holdout = spatial_train_holdout_split(
+        frame,
+        seed=42,
+        min_holdout_cells=1,
+        max_cell_share=1.0,
+        max_class_share=1.0,
+        concentrated_train_share=0.5,
+    )
 
     assert "Fixable" in set(train["label"])
     assert "Fixable" in set(holdout["label"])
