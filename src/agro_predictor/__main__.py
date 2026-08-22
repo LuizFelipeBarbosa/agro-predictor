@@ -6,6 +6,7 @@ tests) work before R is installed.
 """
 
 import argparse
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -114,7 +115,13 @@ def main() -> int:
 
         start = args.start or config.CROP_YEAR_START
         end = args.end or config.CROP_YEAR_END
-        frame = sample_state(args.state, start, end, per_class=args.per_class)
+        frame = sample_state(
+            args.state,
+            start,
+            end,
+            per_class=args.per_class,
+            extra_regions=tuple(args.extra_bbox or ()),
+        )
         if frame.empty:
             print("No usable samples found; try more windows or a larger per-class quota.")
             return 1
@@ -558,6 +565,24 @@ def _parse_rebalance(value: str) -> tuple[int, int]:
         ) from error
 
 
+def _parse_extra_bbox(value: str) -> tuple[float, float, float, float, int]:
+    parts = [part.strip() for part in value.split(",")]
+    if len(parts) != 5:
+        raise argparse.ArgumentTypeError(
+            "extra bbox must be LON_MIN,LAT_MIN,LON_MAX,LAT_MAX,WINDOWS"
+        )
+    try:
+        lon_min, lat_min, lon_max, lat_max = (float(part) for part in parts[:4])
+        windows = int(parts[4])
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "extra bbox must use four numbers and an integer window count"
+        ) from error
+    if windows <= 0:
+        raise argparse.ArgumentTypeError("extra bbox window count must be positive")
+    return lon_min, lat_min, lon_max, lat_max, windows
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="agro-predictor",
@@ -712,6 +737,16 @@ def _parse_args() -> argparse.Namespace:
     make_samples.add_argument("--start", help="crop-year start (YYYY-MM-DD)")
     make_samples.add_argument("--end", help="crop-year end (YYYY-MM-DD)")
     make_samples.add_argument("--per-class", type=int, default=200)
+    make_samples.add_argument(
+        "--extra-bbox",
+        action="append",
+        type=_parse_extra_bbox,
+        default=None,
+        help=(
+            "extra sampling region as LON_MIN,LAT_MIN,LON_MAX,LAT_MAX,WINDOWS "
+            "(repeatable)"
+        ),
+    )
 
     areas = sub.add_parser(
         "areas",
@@ -775,7 +810,25 @@ def _parse_args() -> argparse.Namespace:
         help="classify from the prefetched local BDC cache",
     )
 
-    return parser.parse_args()
+    # Python 3.13 treats a comma-separated value starting with "-" as an option.
+    arguments = sys.argv[1:]
+    normalized_arguments = []
+    index = 0
+    while index < len(arguments):
+        argument = arguments[index]
+        if (
+            argument == "--extra-bbox"
+            and index + 1 < len(arguments)
+            and arguments[index + 1].startswith("-")
+            and "," in arguments[index + 1]
+        ):
+            normalized_arguments.append(f"{argument}={arguments[index + 1]}")
+            index += 2
+            continue
+        normalized_arguments.append(argument)
+        index += 1
+
+    return parser.parse_args(normalized_arguments)
 
 
 if __name__ == "__main__":

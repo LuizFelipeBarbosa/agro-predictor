@@ -1,4 +1,9 @@
-from agro_predictor import config
+from unittest.mock import Mock
+
+import pytest
+from shapely.geometry import box
+
+from agro_predictor import config, mapbiomas
 from agro_predictor.mapbiomas import (
     CLASS_MAP,
     _accept_window_points,
@@ -6,7 +11,116 @@ from agro_predictor.mapbiomas import (
     _selection_pool,
     _should_stop,
     class_map_for_state,
+    sample_state,
 )
+
+
+@pytest.fixture
+def sample_state_harness(monkeypatch):
+    scanned = []
+    window_indices = []
+
+    boundary = Mock()
+    boundary.to_crs.return_value = boundary
+    boundary.union_all.return_value = box(10.0, -5.0, 11.0, -4.0)
+    boundary.total_bounds = (10.0, -5.0, 11.0, -4.0)
+    old_source = Mock()
+    new_source = Mock()
+    raster_sources = iter((old_source, new_source))
+
+    monkeypatch.setattr(mapbiomas, "fetch_state_boundary", lambda uf: "boundary.json")
+    monkeypatch.setattr(mapbiomas.gpd, "read_file", lambda path: boundary)
+    monkeypatch.setattr(mapbiomas.rasterio, "open", lambda url: next(raster_sources))
+
+    def fake_stable_blocks(new, old, lon, lat, window_px, class_map):
+        scanned.append((lon, lat))
+        return ()
+
+    original_accept_window_points = mapbiomas._accept_window_points
+
+    def record_window_index(
+        primary,
+        overflow,
+        primary_windows,
+        label,
+        points,
+        window_index,
+        per_window_cap,
+    ):
+        if label == "Forest":
+            window_indices.append(window_index)
+        original_accept_window_points(
+            primary,
+            overflow,
+            primary_windows,
+            label,
+            points,
+            window_index,
+            per_window_cap,
+        )
+
+    monkeypatch.setattr(mapbiomas, "_stable_blocks_in_window", fake_stable_blocks)
+    monkeypatch.setattr(mapbiomas, "_accept_window_points", record_window_index)
+    return scanned, window_indices, old_source, new_source
+
+
+def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
+    monkeypatch, capsys, sample_state_harness
+):
+    scanned, window_indices, old_source, new_source = sample_state_harness
+    monkeypatch.setattr(
+        mapbiomas,
+        "_should_stop",
+        lambda primary, per_class, windows_visited, min_windows: windows_visited >= 2,
+    )
+    extra_region = (20.0, -10.0, 21.0, -9.0, 3)
+
+    frame = sample_state(
+        "MS",
+        "2023-09-14",
+        "2024-08-28",
+        max_windows=5,
+        min_windows=0,
+        extra_regions=(extra_region,),
+    )
+
+    assert frame.empty
+    assert len(scanned) == 5
+    assert all(
+        10.0 <= lon <= 11.0 and -5.0 <= lat <= -4.0 for lon, lat in scanned[:2]
+    )
+    assert all(
+        20.0 <= lon <= 21.0 and -10.0 <= lat <= -9.0 for lon, lat in scanned[2:]
+    )
+    assert len(scanned[2:]) == extra_region[-1]
+    assert window_indices[:2] == [0, 1]
+    assert window_indices[2:] == [2, 3, 4]
+    assert set(window_indices[:2]).isdisjoint(window_indices[2:])
+    assert (
+        "extra region (20.00, -10.00, 21.00, -9.00): 3 window(s)"
+        in capsys.readouterr().out
+    )
+    old_source.close.assert_called_once_with()
+    new_source.close.assert_called_once_with()
+
+
+def test_sample_state_without_extra_regions_scans_only_main_windows(
+    capsys, sample_state_harness
+):
+    scanned, window_indices, _, _ = sample_state_harness
+
+    frame = sample_state(
+        "MS",
+        "2023-09-14",
+        "2024-08-28",
+        max_windows=4,
+        min_windows=4,
+    )
+
+    assert frame.empty
+    assert len(scanned) == 4
+    assert window_indices == [0, 1, 2, 3]
+    assert "extra region" not in capsys.readouterr().out
 
 
 def test_rr_class_map_overrides_grassland_only():

@@ -29,6 +29,8 @@ MAPBIOMAS_URL = (
 )
 STABILITY_YEARS = (2023, 2024)
 
+ExtraRegion = tuple[float, float, float, float, int]  # lon_min, lat_min, lon_max, lat_max, windows
+
 # MapBiomas class id -> training label. Mosaic/ambiguous classes are omitted
 # on purpose: a 250 m MODIS pixel of them has no single-class signature.
 CLASS_MAP = {
@@ -80,6 +82,7 @@ def sample_state(
     window_px: int = 2048,
     seed: int = 42,
     min_windows: int = 40,
+    extra_regions: tuple[ExtraRegion, ...] = (),
 ) -> pd.DataFrame:
     """Sample stable, homogeneous MapBiomas points across a state.
 
@@ -99,11 +102,7 @@ def sample_state(
 
     old, new = (rasterio.open(MAPBIOMAS_URL.format(year=y)) for y in STABILITY_YEARS)
     try:
-        for i in range(max_windows):
-            if _should_stop(primary, per_class, i, min_windows):
-                break
-            lon = rng.uniform(lon_min, lon_max)
-            lat = rng.uniform(lat_min, lat_max)
+        def _run_window(lon: float, lat: float, window_index: int) -> None:
             window_points = {label: [] for label in class_map.values()}
             for label, point in _stable_blocks_in_window(
                 new, old, lon, lat, window_px, class_map
@@ -116,12 +115,38 @@ def sample_state(
                     primary_windows,
                     label,
                     points,
-                    i,
+                    window_index,
                     per_window_cap,
                 )
+
+        window_index = 0
+        for i in range(max_windows):
+            if _should_stop(primary, per_class, i, min_windows):
+                break
+            lon = rng.uniform(lon_min, lon_max)
+            lat = rng.uniform(lat_min, lat_max)
+            _run_window(lon, lat, window_index)
+            window_index += 1
             if (i + 1) % 10 == 0:
                 done = {label: len(points) for label, points in primary.items()}
                 print(f"window {i + 1}/{max_windows}: {done}")
+
+        for (
+            region_lon_min,
+            region_lat_min,
+            region_lon_max,
+            region_lat_max,
+            windows,
+        ) in extra_regions:
+            print(
+                f"extra region ({region_lon_min:.2f}, {region_lat_min:.2f}, "
+                f"{region_lon_max:.2f}, {region_lat_max:.2f}): {windows} window(s)"
+            )
+            for _ in range(windows):
+                lon = rng.uniform(region_lon_min, region_lon_max)
+                lat = rng.uniform(region_lat_min, region_lat_max)
+                _run_window(lon, lat, window_index)
+                window_index += 1
     finally:
         old.close()
         new.close()
