@@ -141,3 +141,51 @@ def test_parse_extra_bbox_rejects_non_numeric_values(value):
 def test_parse_extra_bbox_requires_positive_window_count(windows):
     with pytest.raises(argparse.ArgumentTypeError):
         _parse_extra_bbox(f"-40,-18,-39,-17,{windows}")
+
+
+def test_run_smoothing_options_parse(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "agro-predictor",
+            "run",
+            "--smooth-window-size",
+            "5",
+            "--smooth-neigh-fraction",
+            "0.3",
+            "--smooth-smoothness",
+            "12",
+        ],
+    )
+
+    args = _parse_args()
+
+    assert args.smooth_window_size == 5
+    assert args.smooth_neigh_fraction == 0.3
+    assert args.smooth_smoothness == 12.0
+
+
+def test_run_smoothing_options_default_to_none(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["agro-predictor", "run"])
+
+    args = _parse_args()
+
+    assert args.smooth_window_size is None
+    assert args.smooth_neigh_fraction is None
+    assert args.smooth_smoothness is None
+
+
+def test_run_smoothing_zero_survives_override_filter(monkeypatch):
+    from agro_predictor.__main__ import _smoothing_overrides
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["agro-predictor", "run", "--smooth-smoothness", "0"],
+    )
+
+    args = _parse_args()
+    overrides = _smoothing_overrides(args)
+
+    assert overrides["smooth_smoothness"] == 0

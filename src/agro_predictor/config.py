@@ -59,6 +59,9 @@ class RunConfig:
     num_trees: int = 100
     mtry: int | None = None
     rebalance: tuple[int, int] | None = None
+    smooth_window_size: int | None = None
+    smooth_neigh_fraction: float | None = None
+    smooth_smoothness: float | None = None
     version: str = "v1"
     use_labels: bool = True
     # When set, train ONLY on series extracted at these points (era-calibrated

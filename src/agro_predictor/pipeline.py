@@ -440,12 +440,20 @@ def run(config: RunConfig) -> Path:
     )
 
     print("Applying Bayesian smoothing...")
+    smooth_kwargs = {}
+    if config.smooth_window_size is not None:
+        smooth_kwargs["window_size"] = config.smooth_window_size
+    if config.smooth_neigh_fraction is not None:
+        smooth_kwargs["neigh_fraction"] = config.smooth_neigh_fraction
+    if config.smooth_smoothness is not None:
+        smooth_kwargs["smoothness"] = config.smooth_smoothness
     smoothed = sits_smooth(
         probs,
         output_dir=str(output_dir),
         memsize=config.memsize_gb,
         multicores=config.multicores,
         version=config.version,
+        **smooth_kwargs,
     )
 
     print("Labeling final map...")
@@ -469,6 +477,9 @@ def run(config: RunConfig) -> Path:
                 "num_trees": config.num_trees,
                 "mtry": config.mtry,
                 "rebalance": list(config.rebalance) if config.rebalance else None,
+                "smooth_window_size": config.smooth_window_size,
+                "smooth_neigh_fraction": config.smooth_neigh_fraction,
+                "smooth_smoothness": config.smooth_smoothness,
             },
             indent=2,
         )

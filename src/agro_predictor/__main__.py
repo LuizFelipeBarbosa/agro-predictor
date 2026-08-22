@@ -25,6 +25,11 @@ def main() -> int:
     if args.command == "labeler":
         return _labeler_command(args)
 
+    if args.command == "timelapse":
+        from agro_predictor.timelapse import cli
+
+        return cli.handle(args)
+
     if args.command == "fetch-roi":
         from agro_predictor.roi import describe_boundary
 
@@ -223,6 +228,7 @@ def main() -> int:
             "rebalance": args.rebalance,
         }
         cfg = replace(cfg, **{key: value for key, value in overrides.items() if value})
+        cfg = replace(cfg, **_smoothing_overrides(args))
         cfg = replace(cfg, use_labels=not args.no_labels)
         if args.samples_csv:
             cfg = replace(cfg, samples_csv=Path(args.samples_csv))
@@ -576,6 +582,15 @@ def _parse_rebalance(value: str) -> tuple[int, int]:
         ) from error
 
 
+def _smoothing_overrides(args: argparse.Namespace) -> dict[str, int | float]:
+    overrides = {
+        "smooth_window_size": args.smooth_window_size,
+        "smooth_neigh_fraction": args.smooth_neigh_fraction,
+        "smooth_smoothness": args.smooth_smoothness,
+    }
+    return {key: value for key, value in overrides.items() if value is not None}
+
+
 def _parse_extra_bbox(value: str) -> tuple[float, float, float, float, int]:
     parts = [part.strip() for part in value.split(",")]
     if len(parts) != 5:
@@ -605,6 +620,9 @@ def _parse_args() -> argparse.Namespace:
 
     from agro_predictor import areas as areas_module
     from agro_predictor import config
+    from agro_predictor.timelapse import cli
+
+    cli.register(sub)
 
     labels_parser = sub.add_parser("labels", help="manage user-maintained labels")
     labels_sub = labels_parser.add_subparsers(dest="labels_command", required=True)
@@ -829,6 +847,21 @@ def _parse_args() -> argparse.Namespace:
     run.add_argument("--bands", type=_parse_bands, help="comma-separated SITS band ids")
     run.add_argument("--num-trees", type=int, help="random forest tree count")
     run.add_argument("--mtry", type=int, help="random forest variables per split")
+    run.add_argument(
+        "--smooth-window-size",
+        type=int,
+        help="sits_smooth Bayesian window size (omit to use the sits default)",
+    )
+    run.add_argument(
+        "--smooth-neigh-fraction",
+        type=float,
+        help="sits_smooth Bayesian neighbor fraction (omit to use the sits default)",
+    )
+    run.add_argument(
+        "--smooth-smoothness",
+        type=float,
+        help="sits_smooth Bayesian smoothing strength (omit to use the sits default)",
+    )
     run.add_argument(
         "--rebalance",
         type=_parse_rebalance,

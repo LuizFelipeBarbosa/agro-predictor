@@ -102,3 +102,26 @@ def test_mapbiomas_classes_are_registered():
     from agro_predictor.mapbiomas import CLASS_MAP
 
     assert set(CLASS_MAP.values()) <= set(config.CLASS_NAMES)
+
+
+def test_smoothing_parameters_default_to_none():
+    cfg = config.smoke()
+
+    assert cfg.smooth_window_size is None
+    assert cfg.smooth_neigh_fraction is None
+    assert cfg.smooth_smoothness is None
+
+
+def test_smoothing_parameters_can_be_replaced_including_zero():
+    from dataclasses import replace
+
+    cfg = replace(
+        config.smoke(),
+        smooth_window_size=5,
+        smooth_neigh_fraction=0.3,
+        smooth_smoothness=0,
+    )
+
+    assert cfg.smooth_window_size == 5
+    assert cfg.smooth_neigh_fraction == 0.3
+    assert cfg.smooth_smoothness == 0

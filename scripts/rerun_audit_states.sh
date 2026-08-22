@@ -6,7 +6,7 @@ START=2025-09-14
 END=2026-08-10
 BANDS=NDVI,EVI,NIR,MIR
 NUM_TREES=200
-VERSION=v2
+VERSION="${VERSION:-v2}"
 OUT_ROOT=output
 LOG_DIR=output/audit-rerun-logs
 
@@ -93,11 +93,12 @@ run_state_stages() {
     mg)
       extra_bbox_flags=(
         --extra-bbox "-42.6,-17.8,-42.0,-17.3,15" # Jequitinhonha coffee
+        --extra-bbox "-46.5,-18.5,-43.5,-15.5,30" # northern plateau Pasture/Cerrado/Wetland boundary zone
       )
       ;;
     rr)
       extra_bbox_flags=(
-        --extra-bbox "-61.5,2.5,-59.8,4.6,15" # lavrado savanna
+        --extra-bbox "-61.5,2.5,-59.8,4.6,40" # lavrado savanna (40: Cerrado map PA was starved at 15)
       )
       ;;
     pa)
