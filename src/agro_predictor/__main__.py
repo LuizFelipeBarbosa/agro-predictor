@@ -163,6 +163,17 @@ def main() -> int:
         )
         return 0
 
+    if args.command == "constrain-urban":
+        from agro_predictor import postprocess
+
+        stats = postprocess.constrain_urban(
+            args.dir,
+            max_distance_m=args.max_distance_m,
+        )
+        print(f"Reclassified {stats['reclassified_pixels']} pixel(s)")
+        print("Re-run 'areas' and 'validate-map' for this run to refresh downstream stats.")
+        return 0
+
     if args.command == "prefetch":
         from agro_predictor import config, prefetch
 
@@ -774,6 +785,26 @@ def _parse_args() -> argparse.Namespace:
     validate_map.add_argument("--dir", required=True, help="existing run directory")
     validate_map.add_argument("--points", required=True, help="reference points CSV")
     validate_map.add_argument("--state", default="MS", help="state code (UF)")
+
+    constrain_urban = sub.add_parser(
+        "constrain-urban",
+        help="reclassify Urban pixels far from the real MapBiomas built-up footprint",
+    )
+    constrain_urban.add_argument(
+        "--dir",
+        required=True,
+        type=Path,
+        help="existing run directory",
+    )
+    constrain_urban.add_argument(
+        "--max-distance-m",
+        type=float,
+        default=2000.0,
+        help=(
+            "max distance (m) from built-up footprint before an Urban pixel is "
+            "reclassified"
+        ),
+    )
 
     prefetch = sub.add_parser("prefetch", help="download BDC imagery into the local cache")
     prefetch.add_argument("--preset", choices=("smoke", "full"), default="smoke")

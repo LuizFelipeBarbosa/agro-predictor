@@ -1,9 +1,32 @@
 import argparse
 import sys
+from pathlib import Path
 
 import pytest
 
 from agro_predictor.__main__ import _parse_args, _parse_extra_bbox
+
+
+def test_constrain_urban_options_parse(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "agro-predictor",
+            "constrain-urban",
+            "--dir",
+            "output/example",
+            "--max-distance-m",
+            "1500.5",
+        ],
+    )
+
+    args = _parse_args()
+
+    assert args.dir == Path("output/example")
+    assert isinstance(args.dir, Path)
+    assert args.max_distance_m == 1500.5
+    assert isinstance(args.max_distance_m, float)
 
 
 @pytest.mark.parametrize("command", ["prefetch", "run", "validate"])

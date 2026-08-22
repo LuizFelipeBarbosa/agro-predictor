@@ -32,7 +32,7 @@ from pysits import (
     sits_validate,
 )
 
-from agro_predictor import areas
+from agro_predictor import areas, postprocess
 from agro_predictor import validation as validation_metrics
 from agro_predictor.config import (
     LABELS_CACHE_DIR,
@@ -489,6 +489,17 @@ def run(config: RunConfig) -> Path:
             )
         except Exception as error:  # noqa: BLE001 — review is optional after a finished run
             print(f"Review export failed ({error}); run labels review for this run later.")
+
+    if isinstance(config.roi, Path):
+        try:
+            stats = postprocess.constrain_urban(output_dir)
+            print(f"Urban constraint: reclassified {stats['reclassified_pixels']} pixel(s)")
+        except Exception:  # noqa: BLE001 — the classified map is already safe on disk
+            traceback.print_exc()
+            print(
+                f"Urban constraint failed; run later: "
+                f"agro-predictor constrain-urban --dir {output_dir}"
+            )
 
     _finalize(output_dir, config.name, config)
     print(f"Done. Outputs in {output_dir}")
