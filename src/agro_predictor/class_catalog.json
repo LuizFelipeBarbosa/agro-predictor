@@ -1,0 +1,172 @@
+[
+  {
+    "name": "Cerrado",
+    "display": "Cerrado (savanna)",
+    "color": "#a1d99b",
+    "group": "natural_cover",
+    "description": "Native savanna vegetation characteristic of the Cerrado biome.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Forest",
+    "display": "Forest",
+    "color": "#00441b",
+    "group": "natural_cover",
+    "description": "Dense native tree cover with a predominantly closed canopy.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Pasture",
+    "display": "Pasture",
+    "color": "#fee391",
+    "group": "managed_vegetation",
+    "description": "Managed or semi-managed grass cover used for livestock grazing.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Planted_Forest",
+    "display": "Eucalyptus / planted forest",
+    "color": "#238b45",
+    "group": "managed_vegetation",
+    "description": "Commercial tree plantations, predominantly eucalyptus stands.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Soybean",
+    "display": "Soybean (any rotation)",
+    "color": "#fe9929",
+    "group": "crop_rotation",
+    "description": "Soybean is the generic/default choice used when the specific rotation with corn, cotton, fallow, or millet as a second crop cannot be established from the time series.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Sugarcane",
+    "display": "Sugarcane",
+    "color": "#dd3497",
+    "group": "crop_rotation",
+    "description": "Perennial sugarcane fields managed through planting and ratoon cycles.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Water",
+    "display": "Water",
+    "color": "#225ea8",
+    "group": "water",
+    "description": "Persistent open water in rivers, lakes, reservoirs, or ponds.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Wetland",
+    "display": "Wetland",
+    "color": "#41b6c4",
+    "group": "natural_cover",
+    "description": "Seasonally or permanently saturated native vegetation in low-lying areas.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Grassland",
+    "display": "Grassland",
+    "color": "#d9f0a3",
+    "group": "natural_cover",
+    "description": "Native herbaceous cover dominated by grasses and other non-woody plants.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Soy_Corn",
+    "display": "Soy → corn",
+    "color": "#ec7014",
+    "group": "crop_rotation",
+    "description": "Soybean followed by second-crop corn in the same crop year.",
+    "requires_temporal_evidence": true,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Soy_Cotton",
+    "display": "Soy → cotton",
+    "color": "#807dba",
+    "group": "crop_rotation",
+    "description": "Soybean followed by second-crop cotton in the same crop year.",
+    "requires_temporal_evidence": true,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Soy_Fallow",
+    "display": "Soy → fallow",
+    "color": "#fdd0a2",
+    "group": "crop_rotation",
+    "description": "Soybean followed by a fallow period without a second crop in the same crop year.",
+    "requires_temporal_evidence": true,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Soy_Millet",
+    "display": "Soy → millet",
+    "color": "#d94801",
+    "group": "crop_rotation",
+    "description": "Soybean followed by second-crop millet in the same crop year.",
+    "requires_temporal_evidence": true,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Rice",
+    "display": "Rice",
+    "color": "#982c9e",
+    "group": "crop_rotation",
+    "description": "Irrigated lowland rice paddies have a characteristic flooding and green-up signature.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Coffee",
+    "display": "Coffee",
+    "color": "#8b4513",
+    "group": "crop_rotation",
+    "description": "Perennial coffee plantations maintain an evergreen shrub canopy.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Cotton",
+    "display": "Cotton",
+    "color": "#f781bf",
+    "group": "crop_rotation",
+    "description": "Full-season cotton fields are distinct from Soy_Cotton's second-crop cotton.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  },
+  {
+    "name": "Urban",
+    "display": "Urban / built-up",
+    "color": "#af2a2a",
+    "group": "other",
+    "description": "Built-up impervious surfaces include cities, towns, and infrastructure.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
+  }
+]

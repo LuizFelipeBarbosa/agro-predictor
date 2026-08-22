@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from agro_predictor import class_catalog
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT_ROOT = PROJECT_ROOT / "output"
 ROI_DIR = PROJECT_ROOT / "data" / "roi"
@@ -62,7 +64,11 @@ class RunConfig:
     # When set, train ONLY on series extracted at these points (era-calibrated
     # samples, e.g. from MapBiomas) instead of the canned sitsdata set.
     samples_csv: Path | None = None
+    human_labels_csv: Path | None = None
     local_data_dir: Path | None = None
+    # When set, restrict a local-cache cube to these tiles (tiles outside the
+    # ROI polygon make sits_classify fail with a terra "invalid extent").
+    local_tiles: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         unknown = sorted(set(self.bands) - set(KNOWN_BANDS))
@@ -75,6 +81,12 @@ class RunConfig:
     @property
     def output_dir(self) -> Path:
         return OUTPUT_ROOT / self.name
+
+
+def validate_human_labels_config(config: RunConfig) -> None:
+    """Require a base point CSV whenever human labels are configured."""
+    if config.human_labels_csv is not None and config.samples_csv is None:
+        raise ValueError("--human-labels-csv requires --samples-csv")
 
 
 def validate_canned_sample_bands(bands: tuple[str, ...]) -> None:
@@ -119,20 +131,9 @@ class ClassStyle:
     color: str
 
 
-CLASSES: tuple[ClassStyle, ...] = (
-    ClassStyle("Cerrado", "Cerrado (savanna)", "#a1d99b"),
-    ClassStyle("Forest", "Forest", "#00441b"),
-    ClassStyle("Pasture", "Pasture", "#fee391"),
-    ClassStyle("Planted_Forest", "Eucalyptus / planted forest", "#238b45"),
-    ClassStyle("Soybean", "Soybean (any rotation)", "#fe9929"),
-    ClassStyle("Sugarcane", "Sugarcane", "#dd3497"),
-    ClassStyle("Water", "Water", "#225ea8"),
-    ClassStyle("Wetland", "Wetland", "#41b6c4"),
-    ClassStyle("Grassland", "Grassland", "#d9f0a3"),
-    ClassStyle("Soy_Corn", "Soy → corn", "#ec7014"),
-    ClassStyle("Soy_Cotton", "Soy → cotton", "#807dba"),
-    ClassStyle("Soy_Fallow", "Soy → fallow", "#fdd0a2"),
-    ClassStyle("Soy_Millet", "Soy → millet", "#d94801"),
+CLASSES: tuple[ClassStyle, ...] = tuple(
+    ClassStyle(entry.name, entry.display, entry.color)
+    for entry in class_catalog.load_catalog()
 )
 
 CLASS_NAMES: tuple[str, ...] = tuple(style.name for style in CLASSES)

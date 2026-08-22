@@ -34,7 +34,12 @@ from pysits import (
 
 from agro_predictor import areas
 from agro_predictor import validation as validation_metrics
-from agro_predictor.config import LABELS_CACHE_DIR, OUTPUT_ROOT, RunConfig
+from agro_predictor.config import (
+    LABELS_CACHE_DIR,
+    OUTPUT_ROOT,
+    RunConfig,
+    validate_human_labels_config,
+)
 from agro_predictor.experiment import (
     cache_is_current,
     era_cache_paths,
@@ -43,10 +48,14 @@ from agro_predictor.experiment import (
 )
 from agro_predictor.labels import (
     canonical_frame,
+    check_holdout_conflicts,
     extraction_cache_key,
     filter_labels_to_window,
+    holdout_conflicts_summary,
     load_labels,
     merge_review_frames,
+    merge_training_points,
+    write_training_manifest,
 )
 from agro_predictor.roi import load_roi
 from agro_predictor.samples import (
@@ -58,6 +67,7 @@ from agro_predictor.samples import (
 
 def build_cube(config: RunConfig):
     if config.local_data_dir is not None:
+        tile_filter = {"tiles": list(config.local_tiles)} if config.local_tiles else {}
         return sits_cube(
             source=config.source,
             collection=config.collection,
@@ -66,6 +76,7 @@ def build_cube(config: RunConfig):
             end_date=config.end_date,
             bands=list(config.bands),
             parse_info=["satellite", "sensor", "tile", "band", "date"],
+            **tile_filter,
         )
 
     return sits_cube(
@@ -359,7 +370,30 @@ def _maybe_rebalance(samples, config: RunConfig):
     )
 
 
+def _prepare_human_training_points(
+    config: RunConfig,
+    output_dir: Path,
+) -> tuple[Path, dict]:
+    base_csv = Path(config.samples_csv)
+    human_csv = Path(config.human_labels_csv)
+    base = pd.read_csv(base_csv, keep_default_na=False)
+    human = pd.read_csv(human_csv, keep_default_na=False)
+    merged, stats = merge_training_points(
+        base,
+        human,
+        config.start_date,
+        config.end_date,
+    )
+    merged_path = output_dir / "training_points.csv"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    contents = merged.to_csv(index=False)
+    if not merged_path.exists() or merged_path.read_text(encoding="utf-8") != contents:
+        merged_path.write_text(contents, encoding="utf-8")
+    return merged_path, stats
+
+
 def run(config: RunConfig) -> Path:
+    validate_human_labels_config(config)
     _configure_gdal_http()
     output_dir = config.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -370,7 +404,23 @@ def run(config: RunConfig) -> Path:
     print("Loading training samples and training random forest...")
     labels_frame = load_labels()
     if config.samples_csv:
-        samples = load_era_samples(config, cube)
+        if config.human_labels_csv is not None:
+            training_csv, merge_stats = _prepare_human_training_points(
+                config, output_dir
+            )
+            write_training_manifest(
+                output_dir / "training_manifest.json",
+                base_csv=Path(config.samples_csv),
+                human_csv=Path(config.human_labels_csv),
+                merged_csv=training_csv,
+                merge_stats=merge_stats,
+                bands=config.bands,
+                start_date=config.start_date,
+                end_date=config.end_date,
+            )
+            samples = load_era_samples(config, cube, csv_path=training_csv)
+        else:
+            samples = load_era_samples(config, cube)
     else:
         samples = load_run_samples(config)
         samples = align_samples_to_cube(samples, cube)
@@ -602,14 +652,19 @@ def _symlink_result_tifs(output_dir: Path, scratch_dir: Path, band: str) -> Path
 
 def validate(config: RunConfig, holdout_csv: Path | None = None) -> None:
     """Score configured samples with either 5-fold or independent holdout validation."""
+    validate_human_labels_config(config)
     if holdout_csv is not None:
         _validate_holdout(config, Path(holdout_csv))
         return
 
     reject_rebalance_in_kfold(config.rebalance)
     if config.samples_csv is not None:
-        samples = _load_kfold_era_cache(config)
-        train_name = Path(config.samples_csv).stem
+        if config.human_labels_csv is not None:
+            train_csv, _ = _prepare_human_training_points(config, config.output_dir)
+        else:
+            train_csv = Path(config.samples_csv)
+        samples = _load_kfold_era_cache(config, csv_path=train_csv)
+        train_name = train_csv.stem
     else:
         samples = load_run_samples(config)
         train_name = "canned"
@@ -644,8 +699,8 @@ def validate(config: RunConfig, holdout_csv: Path | None = None) -> None:
     print(f"Validation summary saved: {summary_path}")
 
 
-def _load_kfold_era_cache(config: RunConfig):
-    csv_path = Path(config.samples_csv)
+def _load_kfold_era_cache(config: RunConfig, csv_path: Path | None = None):
+    csv_path = Path(config.samples_csv) if csv_path is None else Path(csv_path)
     rds_path, _ = era_cache_paths(csv_path, config.bands)
     bands = ",".join(config.bands)
     if not rds_path.exists():
@@ -669,7 +724,12 @@ def _validate_holdout(config: RunConfig, holdout_csv: Path) -> None:
     if config.samples_csv is None:
         raise ValueError("--holdout-csv requires --samples-csv for the training samples")
 
-    train_csv = Path(config.samples_csv)
+    if config.human_labels_csv is not None:
+        train_csv, _ = _prepare_human_training_points(config, config.output_dir)
+    else:
+        train_csv = Path(config.samples_csv)
+    holdout_csv = Path(holdout_csv)
+    conflicts = check_holdout_conflicts(train_csv, holdout_csv)
     if config.local_data_dir is not None:
         cube = build_cube(config)
         train_samples = load_era_samples(config, cube, csv_path=train_csv)
@@ -708,6 +768,7 @@ def _validate_holdout(config: RunConfig, holdout_csv: Path) -> None:
         "num_trees": config.num_trees,
         "mtry": config.mtry,
         "rebalance": list(config.rebalance) if config.rebalance else None,
+        "holdout_conflicts": conflicts,
     }
 
     validation_dir = _validation_output_dir(
@@ -731,6 +792,7 @@ def _validate_holdout(config: RunConfig, holdout_csv: Path) -> None:
         f"Bands: {', '.join(config.bands)}\n"
         f"Random forest: num_trees={config.num_trees}, mtry={config.mtry}\n"
         f"Rebalance: {config.rebalance}\n"
+        f"{holdout_conflicts_summary(conflicts)}"
         f"Overall accuracy: {metrics['overall_accuracy']:.4f}\n"
         f"Kappa: {metrics['kappa']:.4f}\n\n"
         f"{per_class.to_string()}\n\n"

@@ -21,6 +21,9 @@ def main() -> int:
     if args.command == "labels":
         return _labels_command(args)
 
+    if args.command == "labeler":
+        return _labeler_command(args)
+
     if args.command == "fetch-roi":
         from agro_predictor.roi import describe_boundary
 
@@ -71,11 +74,13 @@ def main() -> int:
         cfg = replace(cfg, use_labels=not args.no_labels)
         if args.samples_csv:
             cfg = replace(cfg, samples_csv=Path(args.samples_csv))
+        if args.human_labels_csv:
+            cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
 
         if args.local_data:
             from agro_predictor import prefetch
 
-            assets = prefetch.list_run_assets(cfg)
+            assets = prefetch.filter_assets_to_roi(prefetch.list_run_assets(cfg), cfg.roi)
             missing = [
                 prefetch._destination_path(asset, prefetch.DEFAULT_CACHE_DIR)
                 for asset in assets
@@ -94,7 +99,11 @@ def main() -> int:
                     f"  {command}"
                 )
                 return 1
-            cfg = replace(cfg, local_data_dir=prefetch.DEFAULT_CACHE_DIR)
+            cfg = replace(
+                cfg,
+                local_data_dir=prefetch.DEFAULT_CACHE_DIR,
+                local_tiles=tuple(sorted({asset["tile"] for asset in assets})),
+            )
 
         validate(cfg, holdout_csv=args.holdout_csv)
         return 0
@@ -199,11 +208,13 @@ def main() -> int:
         cfg = replace(cfg, use_labels=not args.no_labels)
         if args.samples_csv:
             cfg = replace(cfg, samples_csv=Path(args.samples_csv))
+        if args.human_labels_csv:
+            cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
 
         if args.local_data:
             from agro_predictor import prefetch
 
-            assets = prefetch.list_run_assets(cfg)
+            assets = prefetch.filter_assets_to_roi(prefetch.list_run_assets(cfg), cfg.roi)
             missing = [
                 prefetch._destination_path(asset, prefetch.DEFAULT_CACHE_DIR)
                 for asset in assets
@@ -222,7 +233,11 @@ def main() -> int:
                     f"  {command}"
                 )
                 return 1
-            cfg = replace(cfg, local_data_dir=prefetch.DEFAULT_CACHE_DIR)
+            cfg = replace(
+                cfg,
+                local_data_dir=prefetch.DEFAULT_CACHE_DIR,
+                local_tiles=tuple(sorted({asset["tile"] for asset in assets})),
+            )
 
         from agro_predictor.pipeline import run
 
@@ -342,8 +357,193 @@ def _labels_command(args: argparse.Namespace) -> int:
         return 1
 
 
+def _labeler_command(args: argparse.Namespace) -> int:
+    try:
+        if args.labeler_command == "runs":
+            from agro_predictor import config, runs
+
+            output_root = args.output_root or config.OUTPUT_ROOT
+            for manifest in runs.discover_runs(output_root):
+                if manifest.start_date is None or manifest.end_date is None:
+                    window = "window unknown"
+                else:
+                    window = f"window {manifest.start_date}..{manifest.end_date}"
+                print(
+                    f"{manifest.name}: {window}, version {manifest.version}, "
+                    f"{len(manifest.legend)} classes, "
+                    f"class={len(manifest.rasters.get('class', ()))} "
+                    f"bayes={len(manifest.rasters.get('bayes', ()))} "
+                    f"probs={len(manifest.rasters.get('probs', ()))}, "
+                    f"mosaic {'yes' if manifest.mosaic else 'no'}"
+                )
+            return 0
+
+        elif args.labeler_command == "build-candidates":
+            from agro_predictor import config
+            from agro_predictor.labeler import candidates, db
+
+            output_root = args.output_root or config.OUTPUT_ROOT
+            db_path = args.db or db.DEFAULT_DB_PATH
+            result = candidates.build_candidates(
+                output_root / args.run,
+                strategy=args.strategy,
+                count=args.count,
+                min_distance_m=args.min_distance_m,
+                classes=args.classes,
+                seed=args.seed,
+                db_path=db_path,
+            )
+            print(
+                f"{result.run_name}: inserted {result.inserted}, "
+                f"skipped existing {result.skipped_existing}"
+            )
+            class_counts = ", ".join(
+                f"{name}={count}" for name, count in result.per_class.items()
+            )
+            strategy_counts = ", ".join(
+                f"{name}={count}" for name, count in result.per_strategy.items()
+            )
+            print(f"Per class: {class_counts or 'none'}")
+            print(f"Per strategy: {strategy_counts or 'none'}")
+            return 0
+
+        elif args.labeler_command == "export":
+            from agro_predictor import config
+            from agro_predictor.labeler import db, exports
+
+            engine = db.get_engine(args.db or db.DEFAULT_DB_PATH)
+            try:
+                db.init_db(engine)
+                result = exports.export_run(
+                    args.run,
+                    "cli",
+                    session_factory=db.session_factory(engine),
+                    output_root=args.output_root or config.OUTPUT_ROOT,
+                )
+            finally:
+                engine.dispose()
+            print(f"Export id: {result.export_id}")
+            print(f"Train: {result.train_count}")
+            print(f"Holdout: {result.holdout_count}")
+            counts = ", ".join(
+                f"{label}={count}" for label, count in result.per_class.items()
+            )
+            print(f"Per class: {counts or 'none'}")
+            print(f"Skipped not eligible: {result.skipped_not_eligible}")
+            print(f"Training CSV: {result.training_path}")
+            print(f"Holdout CSV: {result.holdout_path}")
+            return 0
+
+        elif args.labeler_command == "compare":
+            from agro_predictor import config, validation
+
+            if len(args.runs) < 2:
+                raise ValueError("--runs requires at least two run names")
+            output_root = args.output_root or config.OUTPUT_ROOT
+            metrics_by_run = [
+                (
+                    run_name,
+                    validation.validate_map(
+                        Path(output_root) / run_name,
+                        args.points,
+                        state=args.state,
+                    ),
+                )
+                for run_name in args.runs
+            ]
+            _print_run_comparison(metrics_by_run)
+            return 0
+
+        elif args.labeler_command == "serve":
+            from agro_predictor import config
+            from agro_predictor.labeler import app, db
+
+            app.serve(
+                host=args.host,
+                port=args.port,
+                db_path=args.db or db.DEFAULT_DB_PATH,
+                output_root=args.output_root or config.OUTPUT_ROOT,
+            )
+            return 0
+
+        raise AssertionError(f"unhandled labeler command: {args.labeler_command}")
+    except (ValueError, RuntimeError) as error:
+        print(str(error))
+        return 1
+
+
+def _metric_text(value: float | None) -> str:
+    return "" if value is None else f"{value:.4f}"
+
+
+def _print_table(headers: list[str], rows: list[list[str]]) -> None:
+    widths = [
+        max(len(header), *(len(row[position]) for row in rows))
+        for position, header in enumerate(headers)
+    ]
+    print("  ".join(header.ljust(width) for header, width in zip(headers, widths, strict=True)))
+    for row in rows:
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths, strict=True)))
+
+
+def _print_run_comparison(metrics_by_run: list[tuple[str, dict]]) -> None:
+    summary_rows = [
+        [
+            run_name,
+            _metric_text(metrics["overall_accuracy"]),
+            _metric_text(metrics["kappa"]),
+        ]
+        for run_name, metrics in metrics_by_run
+    ]
+    _print_table(["run", "OA", "kappa"], summary_rows)
+
+    first_name, first_metrics = metrics_by_run[0]
+    second_name, second_metrics = metrics_by_run[1]
+    classes = sorted(
+        set().union(*(metrics["per_class"] for _, metrics in metrics_by_run))
+    )
+    headers = ["class"]
+    for run_name, _ in metrics_by_run:
+        headers.extend([f"{run_name} producer", f"{run_name} user"])
+    headers.extend(
+        [
+            f"delta producer ({second_name}-{first_name})",
+            f"delta user ({second_name}-{first_name})",
+        ]
+    )
+
+    rows = []
+    for class_name in classes:
+        values = []
+        for _, metrics in metrics_by_run:
+            class_metrics = metrics["per_class"].get(class_name, {})
+            values.extend(
+                [
+                    class_metrics.get("producer_accuracy"),
+                    class_metrics.get("user_accuracy"),
+                ]
+            )
+        first_class = first_metrics["per_class"].get(class_name, {})
+        second_class = second_metrics["per_class"].get(class_name, {})
+        for metric_name in ("producer_accuracy", "user_accuracy"):
+            first_value = first_class.get(metric_name)
+            second_value = second_class.get(metric_name)
+            values.append(
+                None
+                if first_value is None or second_value is None
+                else second_value - first_value
+            )
+        rows.append([class_name, *(_metric_text(value) for value in values)])
+    print()
+    _print_table(headers, rows)
+
+
 def _parse_bands(value: str) -> tuple[str, ...]:
     return tuple(band.strip().upper() for band in value.split(",") if band.strip())
+
+
+def _parse_classes(value: str) -> tuple[str, ...]:
+    return tuple(class_name.strip() for class_name in value.split(",") if class_name.strip())
 
 
 def _parse_rebalance(value: str) -> tuple[int, int]:
@@ -410,6 +610,58 @@ def _parse_args() -> argparse.Namespace:
         help="cube version (defaults to the one recorded in run_labels.json)",
     )
 
+    labeler_parser = sub.add_parser(
+        "labeler", help="inspect completed runs for the web labeler"
+    )
+    labeler_sub = labeler_parser.add_subparsers(dest="labeler_command", required=True)
+    labeler_runs = labeler_sub.add_parser(
+        "runs", help="list completed runs and their manifests"
+    )
+    labeler_runs.add_argument(
+        "--output-root", type=Path, help="override the output/ directory to scan"
+    )
+    labeler_candidates = labeler_sub.add_parser(
+        "build-candidates", help="build a persisted review queue from a completed run"
+    )
+    labeler_candidates.add_argument("--run", required=True, help="completed run name")
+    labeler_candidates.add_argument(
+        "--strategy",
+        choices=("uncertainty", "stratified", "high_confidence", "mixed"),
+        default="mixed",
+    )
+    labeler_candidates.add_argument("--count", type=int, default=2000)
+    labeler_candidates.add_argument("--min-distance-m", type=float, default=3000.0)
+    labeler_candidates.add_argument("--classes", type=_parse_classes)
+    labeler_candidates.add_argument("--seed", type=int, default=42)
+    labeler_candidates.add_argument("--db", type=Path, help="labeler SQLite database path")
+    labeler_candidates.add_argument(
+        "--output-root", type=Path, help="override the output/ directory containing the run"
+    )
+    labeler_export = labeler_sub.add_parser(
+        "export", help="export approved annotations to frozen train/holdout CSVs"
+    )
+    labeler_export.add_argument("--run", required=True, help="completed run name")
+    labeler_export.add_argument("--db", type=Path, help="labeler SQLite database path")
+    labeler_export.add_argument(
+        "--output-root", type=Path, help="override the output/ directory containing the run"
+    )
+    labeler_compare = labeler_sub.add_parser(
+        "compare", help="compare map validation metrics across completed runs"
+    )
+    labeler_compare.add_argument("--points", type=Path, required=True)
+    labeler_compare.add_argument("--runs", nargs="+", required=True)
+    labeler_compare.add_argument("--state", default="MS", help="state code (UF)")
+    labeler_compare.add_argument(
+        "--output-root", type=Path, help="override the output/ directory containing runs"
+    )
+    labeler_serve = labeler_sub.add_parser("serve", help="serve the local web labeler API")
+    labeler_serve.add_argument("--host", default="127.0.0.1")
+    labeler_serve.add_argument("--port", type=int, default=8000)
+    labeler_serve.add_argument("--db", type=Path, help="labeler SQLite database path")
+    labeler_serve.add_argument(
+        "--output-root", type=Path, help="override the output/ directory containing runs"
+    )
+
     fetch_roi = sub.add_parser("fetch-roi", help="download and cache a state boundary")
     fetch_roi.add_argument("--state", default="MS", help="state code (UF), e.g. MS, GO")
     sub.add_parser("samples-info", help="describe the training sample set")
@@ -435,6 +687,7 @@ def _parse_args() -> argparse.Namespace:
         "--samples-csv",
         help="validate cached era samples from this CSV instead of canned samples",
     )
+    validate.add_argument("--human-labels-csv", type=Path)
     validate.add_argument("--holdout-csv", type=Path, help="independent holdout samples CSV")
     validate.add_argument(
         "--local-data",
@@ -501,6 +754,7 @@ def _parse_args() -> argparse.Namespace:
         "--samples-csv",
         help="train ONLY on series extracted at these points (see make-samples)",
     )
+    run.add_argument("--human-labels-csv", type=Path)
     run.add_argument("--name", help="override the run name (and output/ subdirectory)")
     run.add_argument("--start", help="override start date (YYYY-MM-DD)")
     run.add_argument("--end", help="override end date (YYYY-MM-DD)")

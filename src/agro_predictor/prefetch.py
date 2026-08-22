@@ -83,9 +83,48 @@ def _assets_from_item(item: dict, bands: tuple[str, ...]) -> list[dict]:
                 "date": date,
                 "href": asset["href"],
                 "size": asset.get("bdc:size"),
+                "bbox": item.get("bbox"),
             }
         )
     return assets
+
+
+# ~1 km^2: excludes degenerate tile/ROI slivers while keeping any real border
+# strip (even a single-pixel-wide strip along a tile edge is far larger).
+MIN_TILE_OVERLAP_DEG2 = 1e-4
+
+
+def filter_assets_to_roi(assets: list[dict], roi) -> list[dict]:
+    """Drop assets of tiles whose footprint has no real overlap with the ROI.
+
+    BDC's sinusoidal tiles get heavily inflated lon/lat bboxes far from the
+    grid's central meridian, so the STAC bbox search can return tiles that
+    never touch the ROI polygon. Classifying such a tile fails inside terra
+    with an "invalid extent" error, and downloading it wastes gigabytes.
+    """
+    from shapely.geometry import box
+
+    loaded = load_roi(roi)
+    if isinstance(loaded, dict):
+        geometry = box(
+            loaded["lon_min"], loaded["lat_min"], loaded["lon_max"], loaded["lat_max"]
+        )
+    else:
+        geometry = loaded.geometry.union_all()
+
+    tile_ok: dict[str, bool] = {}
+    for asset in assets:
+        tile = asset["tile"]
+        if tile not in tile_ok:
+            bbox = asset.get("bbox")
+            tile_ok[tile] = (
+                bbox is None
+                or geometry.intersection(box(*bbox)).area >= MIN_TILE_OVERLAP_DEG2
+            )
+    dropped = sorted(tile for tile, ok in tile_ok.items() if not ok)
+    if dropped:
+        print(f"Skipping tile(s) with no ROI overlap: {', '.join(dropped)}")
+    return [asset for asset in assets if tile_ok[asset["tile"]]]
 
 
 def list_run_assets(config: RunConfig) -> list[dict]:
@@ -224,7 +263,7 @@ def prefetch_run(
 ) -> Path:
     """Download and verify every COG needed by a run."""
     dest_root = Path(dest_root)
-    assets = list_run_assets(config)
+    assets = filter_assets_to_roi(list_run_assets(config), config.roi)
     _download_missing_assets(assets, dest_root)
 
     corrupt = _remove_corrupt_files(assets, dest_root)

@@ -4,6 +4,7 @@ The labels extend training data and support review of model predictions.
 """
 
 import hashlib
+import json
 import re
 from datetime import date
 from pathlib import Path
@@ -308,6 +309,16 @@ def import_labels(src: Path, path: Path = LABELS_CSV_PATH) -> int:
 
     incoming["longitude"] = incoming["longitude"].astype(float)
     incoming["latitude"] = incoming["latitude"].astype(float)
+    return upsert_labels(incoming, path)
+
+
+def upsert_labels(frame: pd.DataFrame, path: Path = LABELS_CSV_PATH) -> int:
+    """Merge prepared labels into ``path`` with incoming rows taking precedence."""
+    incoming = frame.loc[:, _ALL_COLUMNS].copy()
+    errors = validate_labels(incoming)
+    if errors:
+        raise ValueError("\n".join(errors))
+
     existing = load_labels(path).loc[:, _ALL_COLUMNS]
 
     rows_by_key = {_dedupe_key(row): row for _, row in existing.iterrows()}
@@ -347,7 +358,9 @@ def canonical_frame(df: pd.DataFrame) -> pd.DataFrame:
     """Return the deterministic, provenance-free frame consumed by extraction."""
     canonical = df.loc[:, LABELS_SCHEMA].copy()
     for column in ("start_date", "end_date"):
-        canonical[column] = pd.to_datetime(canonical[column], errors="raise").dt.strftime("%Y-%m-%d")
+        canonical[column] = pd.to_datetime(
+            canonical[column], errors="raise"
+        ).dt.strftime("%Y-%m-%d")
     return canonical.sort_values(
         ["longitude", "latitude", "start_date", "label"]
     ).reset_index(drop=True)
@@ -359,6 +372,167 @@ def filter_labels_to_window(
     """Return labels whose periods overlap the given window."""
     overlaps = (df["end_date"] >= start_date) & (df["start_date"] <= end_date)
     return df.loc[overlaps].reset_index(drop=True).copy()
+
+
+def holdout_conflicts(
+    train: pd.DataFrame,
+    holdout: pd.DataFrame,
+    cell_deg: float = 0.5,
+) -> dict:
+    """Check spatial/period overlap between a train and a holdout label frame."""
+    if train.empty or holdout.empty:
+        return {"exact_keys": 0, "shared_cells": 0, "shared_cell_points": 0}
+
+    train_keys = {_dedupe_key(row) for _, row in train.iterrows()}
+    holdout_keys = {_dedupe_key(row) for _, row in holdout.iterrows()}
+
+    def row_cells(frame: pd.DataFrame) -> list[tuple[int, int]]:
+        longitudes = np.floor(frame["longitude"].to_numpy(dtype=float) / cell_deg).astype(int)
+        latitudes = np.floor(frame["latitude"].to_numpy(dtype=float) / cell_deg).astype(int)
+        return list(zip(longitudes, latitudes, strict=True))
+
+    train_cells = row_cells(train)
+    holdout_cells = row_cells(holdout)
+    shared_cells = set(train_cells) & set(holdout_cells)
+    shared_cell_points = sum(cell in shared_cells for cell in train_cells)
+    shared_cell_points += sum(cell in shared_cells for cell in holdout_cells)
+    return {
+        "exact_keys": len(train_keys & holdout_keys),
+        "shared_cells": len(shared_cells),
+        "shared_cell_points": shared_cell_points,
+    }
+
+
+def check_holdout_conflicts(
+    train_csv: Path, holdout_csv: Path, cell_deg: float = 0.5
+) -> dict:
+    """Read train/holdout CSVs, guard against leakage, and return conflict counts."""
+    train_csv = Path(train_csv)
+    holdout_csv = Path(holdout_csv)
+    train = pd.read_csv(train_csv, keep_default_na=False)
+    holdout = pd.read_csv(holdout_csv, keep_default_na=False)
+    conflicts = holdout_conflicts(train, holdout, cell_deg=cell_deg)
+    if conflicts["exact_keys"] > 0:
+        raise RuntimeError(
+            f"{conflicts['exact_keys']} training point(s) share an exact spatial-period "
+            f"key with the holdout set ({train_csv} vs {holdout_csv}); this is hard "
+            "leakage -- remove the overlapping point(s) before validating."
+        )
+    if conflicts["shared_cells"] > 0:
+        print(
+            "WARNING: holdout leakage risk detected\n"
+            f"  {conflicts['shared_cells']} spatial cell(s) contain both train and "
+            f"holdout points ({conflicts['shared_cell_points']} point(s) total).\n"
+            "  The holdout accuracy metric below is optimistically biased by spatial "
+            "autocorrelation between nearby train and holdout points.\n"
+            f"  Train: {train_csv}\n"
+            f"  Holdout: {holdout_csv}"
+        )
+    return conflicts
+
+
+def holdout_conflicts_summary(conflicts: dict) -> str:
+    return (
+        f"Holdout conflicts: exact_keys={conflicts['exact_keys']}, "
+        f"shared_cells={conflicts['shared_cells']}, "
+        f"shared_cell_points={conflicts['shared_cell_points']}\n"
+    )
+
+
+def merge_training_points(
+    base: pd.DataFrame,
+    human: pd.DataFrame,
+    start_date: str,
+    end_date: str,
+) -> tuple[pd.DataFrame, dict]:
+    """Merge window-matching human labels into base points with human precedence."""
+    errors = validate_labels(human)
+    if errors:
+        raise ValueError("\n".join(errors))
+
+    filtered_human = filter_labels_to_window(human, start_date, end_date)
+    human_rows_in_window = len(filtered_human)
+    if filtered_human.empty:
+        deduped_human = filtered_human.loc[:, LABELS_SCHEMA].copy()
+    else:
+        human_keys = filtered_human.apply(_dedupe_key, axis=1)
+        deduped_human = filtered_human.loc[
+            ~human_keys.duplicated(keep="last"), LABELS_SCHEMA
+        ].copy()
+
+    deduped_human_keys = {
+        _dedupe_key(row) for _, row in deduped_human.iterrows()
+    }
+    base_keys = base.apply(_dedupe_key, axis=1)
+    kept_base = base.loc[~base_keys.isin(deduped_human_keys), LABELS_SCHEMA]
+    merged = canonical_frame(
+        pd.concat([kept_base, deduped_human], ignore_index=True)
+    )
+
+    human_counts = deduped_human["label"].value_counts().sort_index()
+    stats = {
+        "base_rows": len(base),
+        "human_rows_total": len(human),
+        "human_rows_in_window": human_rows_in_window,
+        "human_overrides": len(set(base_keys) & deduped_human_keys),
+        "merged_rows": len(merged),
+        "per_class": {
+            str(label): int(count) for label, count in human_counts.items()
+        },
+    }
+    return merged, stats
+
+
+def write_training_manifest(
+    manifest_path: Path,
+    *,
+    base_csv: Path,
+    human_csv: Path,
+    merged_csv: Path,
+    merge_stats: dict,
+    bands: tuple[str, ...],
+    start_date: str,
+    end_date: str,
+) -> dict:
+    """Write the R-free audit manifest for a human-augmented training CSV.
+
+    ``merge_stats['per_class']`` describes only the human rows. The manifest's
+    ``merged.per_class`` is deliberately recomputed over the complete merged CSV.
+    """
+    base_csv = Path(base_csv)
+    human_csv = Path(human_csv)
+    merged_csv = Path(merged_csv)
+    merged = pd.read_csv(merged_csv, keep_default_na=False)
+    merged_counts = merged["label"].value_counts().sort_index()
+    payload = {
+        "base_csv": {
+            "path": str(base_csv),
+            "sha256": hashlib.sha256(base_csv.read_bytes()).hexdigest(),
+            "rows": int(merge_stats["base_rows"]),
+        },
+        "human_csv": {
+            "path": str(human_csv),
+            "sha256": hashlib.sha256(human_csv.read_bytes()).hexdigest(),
+            "rows": int(merge_stats["human_rows_total"]),
+        },
+        "merged": {
+            "path": str(merged_csv),
+            "rows": len(merged),
+            "per_class": {
+                str(label): int(count) for label, count in merged_counts.items()
+            },
+        },
+        "human_rows_in_window": int(merge_stats["human_rows_in_window"]),
+        "human_overrides": int(merge_stats["human_overrides"]),
+        "bands": list(bands),
+        "start_date": start_date,
+        "end_date": end_date,
+        "generated_on": date.today().isoformat(),  # noqa: DTZ011
+    }
+    manifest_path = Path(manifest_path)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return payload
 
 
 def extraction_cache_key(

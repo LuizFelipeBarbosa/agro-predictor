@@ -12,6 +12,16 @@ dependencies = [
     "rasterio>=1.4.4",
 ]
 
+[project.optional-dependencies]
+labeler = [
+    "fastapi>=0.115",
+    "httpx>=0.27",
+    "pystac>=1.10",
+    "rio-tiler>=7",
+    "sqlalchemy>=2.0",
+    "uvicorn>=0.30",
+]
+
 [project.scripts]
 agro-predictor = "agro_predictor.__main__:main"
 
@@ -20,6 +30,17 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
 ]
+labeler = [
+    "fastapi>=0.115",
+    "httpx>=0.27",
+    "pystac>=1.10",
+    "rio-tiler>=7",
+    "sqlalchemy>=2.0",
+    "uvicorn>=0.30",
+]
+
+[tool.uv]
+default-groups = ["dev", "labeler"]
 
 [build-system]
 requires = ["hatchling"]

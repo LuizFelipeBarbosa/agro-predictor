@@ -39,8 +39,12 @@ CLASS_MAP = {
     12: "Pasture",
     15: "Pasture",
     20: "Sugarcane",
+    24: "Urban",
     33: "Water",
     39: "Soybean",
+    40: "Rice",
+    46: "Coffee",
+    62: "Cotton",
 }
 
 # A MODIS pixel (231.66 m) spans ~7.7 MapBiomas pixels (30 m); an 8x8 block
