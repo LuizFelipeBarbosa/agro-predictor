@@ -166,6 +166,14 @@ def sample_state(
         selection_pool, used_overflow = _selection_pool(
             primary_inside, overflow_inside, per_class
         )
+        deduped_pool = _dedupe_points(selection_pool)
+        duplicate_count = len(selection_pool) - len(deduped_pool)
+        selection_pool = deduped_pool
+        if duplicate_count:
+            print(
+                f"{label}: dropped {duplicate_count} duplicate point(s) "
+                "from overlapping windows"
+            )
         if used_overflow:
             contributing_windows = {point[2] for point in selection_pool}
             print(
@@ -252,6 +260,21 @@ def _selection_pool(
     ]
     used_overflow = ordered_overflow[: per_class - len(primary)]
     return [*primary, *used_overflow], used_overflow
+
+
+def _dedupe_points(
+    points: list[tuple[float, float, int]],
+) -> list[tuple[float, float, int]]:
+    """Remove duplicate coordinates while retaining their first provenance."""
+    seen: set[tuple[float, float]] = set()
+    deduped = []
+    for point in points:
+        coordinates = point[:2]
+        if coordinates in seen:
+            continue
+        seen.add(coordinates)
+        deduped.append(point)
+    return deduped
 
 
 def _drop_reason(

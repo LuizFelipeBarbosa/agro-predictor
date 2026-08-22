@@ -7,6 +7,7 @@ from agro_predictor import config, mapbiomas
 from agro_predictor.mapbiomas import (
     CLASS_MAP,
     _accept_window_points,
+    _dedupe_points,
     _drop_reason,
     _selection_pool,
     _should_stop,
@@ -211,6 +212,22 @@ def test_selection_pool_top_up_is_deterministic_by_window_then_insertion_order()
     assert first[0] == [*primary, *first[1]]
 
 
+def test_dedupe_points_preserves_first_provenance_and_order():
+    points = [
+        (10.0, -20.0, 2),
+        (11.0, -21.0, 3),
+        (10.0, -20.0, 8),
+        (12.0, -22.0, 4),
+        (11.0, -21.0, 9),
+    ]
+
+    assert _dedupe_points(points) == [
+        (10.0, -20.0, 2),
+        (11.0, -21.0, 3),
+        (12.0, -22.0, 4),
+    ]
+
+
 def test_accept_window_points_caps_each_pool_per_window_without_overall_limit():
     primary, overflow, primary_windows = _sample_pools()
     per_window_cap = 2
@@ -358,6 +375,20 @@ def test_drop_reason_keeps_exact_minimums():
     pool = [(float(index), 0.0, index % 3) for index in range(80)]
 
     assert _drop_reason(pool) is None
+
+
+def test_dedupe_points_runs_before_viability_check():
+    unique_points = [
+        (float(index), -20.0, index % 3) for index in range(79)
+    ]
+    pool = [
+        *unique_points,
+        (0.0, -20.0, 7),
+        (1.0, -20.0, 8),
+    ]
+
+    assert _drop_reason(pool) is None
+    assert _drop_reason(_dedupe_points(pool)) is not None
 
 
 def test_drop_reason_accepts_custom_thresholds():
