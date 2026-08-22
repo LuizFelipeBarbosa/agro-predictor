@@ -39,7 +39,10 @@ CLASS_MAP = {
     12: "Pasture",
     15: "Pasture",
     20: "Sugarcane",
+    23: "Bare",
     24: "Urban",
+    25: "Bare",
+    29: "Bare",  # Code 30 (mining) is deliberately excluded from Bare.
     33: "Water",
     39: "Soybean",
     40: "Rice",
@@ -47,13 +50,25 @@ CLASS_MAP = {
     62: "Cotton",
 }
 
+STATE_CLASS_MAP_OVERRIDES: dict[str, dict[int, str]] = {
+    # RR's lavrado savanna is MapBiomas Grassland (12); route it to Cerrado
+    # so the state's dominant native cover is trainable.
+    "RR": {12: "Cerrado"},
+}
+
+
+def class_map_for_state(uf: str) -> dict[int, str]:
+    return CLASS_MAP | STATE_CLASS_MAP_OVERRIDES.get(uf.upper(), {})
+
+
 # A MODIS pixel (231.66 m) spans ~7.7 MapBiomas pixels (30 m); an 8x8 block
 # must be single-class for the point to be usable at MODIS scale.
 BLOCK = 8
 
-# Classes with fewer samples than this are dropped: too few points to teach
-# the random forest a signature.
-MIN_CLASS_SAMPLES = 30
+# Classes need enough samples across multiple windows to teach the random
+# forest a spatially representative signature.
+MIN_CLASS_SAMPLES = 80
+MIN_CLASS_WINDOWS = 3
 
 
 def sample_state(
@@ -70,15 +85,16 @@ def sample_state(
 
     Returns a sits-ready frame: longitude, latitude, start_date, end_date, label.
     """
+    class_map = class_map_for_state(uf)
     os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
     boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
     state_shape = boundary.union_all()
     lon_min, lat_min, lon_max, lat_max = boundary.total_bounds
 
     rng = np.random.default_rng(seed)
-    primary = {label: [] for label in CLASS_MAP.values()}
-    overflow = {label: [] for label in CLASS_MAP.values()}
-    primary_windows = {label: set() for label in CLASS_MAP.values()}
+    primary = {label: [] for label in class_map.values()}
+    overflow = {label: [] for label in class_map.values()}
+    primary_windows = {label: set() for label in class_map.values()}
     per_window_cap = max(1, per_class // 5)
 
     old, new = (rasterio.open(MAPBIOMAS_URL.format(year=y)) for y in STABILITY_YEARS)
@@ -88,8 +104,10 @@ def sample_state(
                 break
             lon = rng.uniform(lon_min, lon_max)
             lat = rng.uniform(lat_min, lat_max)
-            window_points = {label: [] for label in CLASS_MAP.values()}
-            for label, point in _stable_blocks_in_window(new, old, lon, lat, window_px):
+            window_points = {label: [] for label in class_map.values()}
+            for label, point in _stable_blocks_in_window(
+                new, old, lon, lat, window_px, class_map
+            ):
                 window_points[label].append(point)
             for label, points in window_points.items():
                 _accept_window_points(
@@ -129,11 +147,9 @@ def sample_state(
                 f"{label} is spatially concentrated: relaxed per-window cap "
                 f"(points from {len(contributing_windows)} window(s))"
             )
-        if len(selection_pool) < MIN_CLASS_SAMPLES:
-            print(
-                f"Dropping {label}: only {len(selection_pool)} usable points "
-                f"(<{MIN_CLASS_SAMPLES})"
-            )
+        reason = _drop_reason(selection_pool)
+        if reason:
+            print(f"Dropping {label}: {reason}")
             continue
         chosen = rng.choice(
             len(selection_pool),
@@ -213,7 +229,35 @@ def _selection_pool(
     return [*primary, *used_overflow], used_overflow
 
 
-def _stable_blocks_in_window(new_src, old_src, lon: float, lat: float, window_px: int):
+def _drop_reason(
+    selection_pool: list[tuple[float, float, int]],
+    min_samples: int | None = None,
+    min_windows: int | None = None,
+) -> str | None:
+    """Return why this class must be dropped, or None if it is viable."""
+    if min_samples is None:
+        min_samples = MIN_CLASS_SAMPLES
+    if min_windows is None:
+        min_windows = MIN_CLASS_WINDOWS
+
+    sample_count = len(selection_pool)
+    window_count = len({point[2] for point in selection_pool})
+    if sample_count >= min_samples and window_count >= min_windows:
+        return None
+    return (
+        f"only {sample_count} usable points across {window_count} window(s) "
+        f"(need >={min_samples} across >={min_windows})"
+    )
+
+
+def _stable_blocks_in_window(
+    new_src,
+    old_src,
+    lon: float,
+    lat: float,
+    window_px: int,
+    class_map: dict[int, str],
+):
     """Yield (label, (lon, lat)) for every stable single-class 8x8 block."""
     row, col = new_src.index(lon, lat)
     row = max(0, min(row, new_src.height - window_px))
@@ -232,7 +276,7 @@ def _stable_blocks_in_window(new_src, old_src, lon: float, lat: float, window_px
     )
     classes = blocks_new[:, 0, :, 0]
 
-    for class_id, label in CLASS_MAP.items():
+    for class_id, label in class_map.items():
         for br, bc in zip(*np.nonzero(uniform & (classes == class_id))):
             center_row = row + br * BLOCK + BLOCK // 2
             center_col = col + bc * BLOCK + BLOCK // 2

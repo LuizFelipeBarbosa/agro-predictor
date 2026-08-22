@@ -78,7 +78,7 @@ def test_canned_sample_band_validation_rejects_red_and_blue():
 
 
 def test_class_registry_invariants():
-    assert len(config.CLASSES) == 17
+    assert len(config.CLASSES) == 18
     assert len({style.name for style in config.CLASSES}) == len(config.CLASSES)
     assert len({style.color for style in config.CLASSES}) == len(config.CLASSES)
     assert all(re.fullmatch(r"#[0-9a-fA-F]{6}", style.color) for style in config.CLASSES)

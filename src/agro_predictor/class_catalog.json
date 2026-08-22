@@ -168,5 +168,15 @@
     "requires_temporal_evidence": false,
     "human_selectable": true,
     "aliases": []
+  },
+  {
+    "name": "Bare",
+    "display": "Bare / sand / rock",
+    "color": "#c9b48a",
+    "group": "other",
+    "description": "Exposed sand, bare soil, and rocky outcrops with little or no vegetation, such as dunes, sertao bare soil, and lateritic clearings.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": ["Bare_Sand"]
   }
 ]

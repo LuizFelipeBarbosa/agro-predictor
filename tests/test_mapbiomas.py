@@ -1,9 +1,49 @@
+from agro_predictor import config
 from agro_predictor.mapbiomas import (
     CLASS_MAP,
     _accept_window_points,
+    _drop_reason,
     _selection_pool,
     _should_stop,
+    class_map_for_state,
 )
+
+
+def test_rr_class_map_overrides_grassland_only():
+    rr_class_map = class_map_for_state("RR")
+
+    assert rr_class_map[12] == "Cerrado"
+    assert all(
+        rr_class_map[class_id] == label
+        for class_id, label in CLASS_MAP.items()
+        if class_id != 12
+    )
+
+
+def test_state_class_map_lookup_is_case_insensitive():
+    assert class_map_for_state("rr") == class_map_for_state("RR")
+
+
+def test_state_without_override_gets_independent_class_map():
+    ms_class_map = class_map_for_state("MS")
+
+    assert ms_class_map == CLASS_MAP
+    assert ms_class_map is not CLASS_MAP
+    ms_class_map[12] = "Cerrado"
+    assert CLASS_MAP[12] == "Pasture"
+
+
+def test_state_class_map_override_does_not_mutate_global_map():
+    class_map_for_state("RR")
+
+    assert CLASS_MAP[12] == "Pasture"
+
+
+def test_bare_class_ids_are_registered():
+    assert CLASS_MAP[23] == "Bare"
+    assert CLASS_MAP[25] == "Bare"
+    assert CLASS_MAP[29] == "Bare"
+    assert all(label in config.CLASS_NAMES for label in CLASS_MAP.values())
 
 
 def _sample_pools():
@@ -176,3 +216,37 @@ def test_should_stop_only_after_pools_are_full_and_minimum_windows_visited():
     assert not _should_stop(not_full, per_class=1, windows_visited=100, min_windows=40)
     assert not _should_stop(full, per_class=1, windows_visited=39, min_windows=40)
     assert _should_stop(full, per_class=1, windows_visited=40, min_windows=40)
+
+
+def test_drop_reason_rejects_71_points_from_one_window():
+    pool = [(float(index), 0.0, 0) for index in range(71)]
+
+    reason = _drop_reason(pool)
+
+    assert reason is not None
+    assert "71" in reason
+    assert "1 window" in reason
+
+
+def test_drop_reason_rejects_100_points_from_two_windows():
+    pool = [(float(index), 0.0, index % 2) for index in range(100)]
+
+    assert _drop_reason(pool) is not None
+
+
+def test_drop_reason_keeps_85_points_from_three_windows():
+    pool = [(float(index), 0.0, index % 3) for index in range(85)]
+
+    assert _drop_reason(pool) is None
+
+
+def test_drop_reason_keeps_exact_minimums():
+    pool = [(float(index), 0.0, index % 3) for index in range(80)]
+
+    assert _drop_reason(pool) is None
+
+
+def test_drop_reason_accepts_custom_thresholds():
+    pool = [(float(index), 0.0, 0) for index in range(31)]
+
+    assert _drop_reason(pool, min_samples=30, min_windows=1) is None

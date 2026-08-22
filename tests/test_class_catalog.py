@@ -27,6 +27,7 @@ def test_catalog_preserves_class_styles_and_order():
         ("Coffee", "Coffee", "#8b4513"),
         ("Cotton", "Cotton", "#f781bf"),
         ("Urban", "Urban / built-up", "#af2a2a"),
+        ("Bare", "Bare / sand / rock", "#c9b48a"),
     ]
 
     catalog = class_catalog.load_catalog()
@@ -46,7 +47,7 @@ def test_catalog_groups_and_selection_metadata():
         "water",
         "other",
     )
-    assert {name for name, group in groups.items() if group == "other"} == {"Urban"}
+    assert {name for name, group in groups.items() if group == "other"} == {"Urban", "Bare"}
     assert {name for name, group in groups.items() if group == "crop_rotation"} == {
         "Soybean",
         "Soy_Corn",
@@ -73,7 +74,8 @@ def test_catalog_groups_and_selection_metadata():
         entry.name for entry in catalog if entry.requires_temporal_evidence
     } == {"Soy_Corn", "Soy_Cotton", "Soy_Fallow", "Soy_Millet"}
     assert all(entry.human_selectable for entry in catalog)
-    assert all(entry.aliases == () for entry in catalog)
+    assert class_catalog.catalog_entry("Bare").aliases == ("Bare_Sand",)
+    assert all(entry.aliases == () for entry in catalog if entry.name != "Bare")
     assert "generic/default choice" in class_catalog.catalog_entry("Soybean").description
 
 
