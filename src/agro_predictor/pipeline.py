@@ -498,7 +498,8 @@ def run(config: RunConfig) -> Path:
             traceback.print_exc()
             print(
                 f"Urban constraint failed; run later: "
-                f"agro-predictor constrain-urban --dir {output_dir}"
+                f"agro-predictor constrain-urban --dir {output_dir} "
+                f"(then re-run 'areas' and 'validate-map' to refresh stats)"
             )
 
     _finalize(output_dir, config.name, config)
