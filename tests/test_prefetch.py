@@ -82,6 +82,18 @@ def test_reflectance_asset_keys_keep_single_token_sits_band_filenames(tmp_path):
         ]
 
 
+def test_pixel_reliability_keeps_its_band_key_in_destination(tmp_path):
+    item = deepcopy(STAC_ITEM)
+    item["assets"]["pixel_reliability"] = {"href": "https://example.test/pixel_reliability.tif"}
+
+    [asset] = prefetch._assets_from_item(item, ("pixel_reliability",))
+
+    assert asset["band"] == "pixel_reliability"
+    assert prefetch._destination_path(asset, tmp_path).name == (
+        "TERRA_MODIS_012010_pixel_reliability_2025-09-30.tif"
+    )
+
+
 def test_asset_parsing_rejects_unknown_sits_band():
     with pytest.raises(ValueError, match=r"Unknown SITS band 'SWIR'.*known bands"):
         prefetch._assets_from_item(STAC_ITEM, ("SWIR",))
@@ -91,7 +103,7 @@ def test_list_run_assets_rejects_band_missing_across_all_pages(monkeypatch):
     cfg = replace(config.smoke(), bands=("NDVI", "RED"))
     pages = []
 
-    def fake_fetch(config, bbox, page):
+    def fake_fetch(collection, bbox, datetime_range, page):
         pages.append(page)
         return {"features": [STAC_ITEM] if page == 1 else []}
 

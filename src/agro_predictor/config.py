@@ -11,6 +11,37 @@ ROI_DIR = PROJECT_ROOT / "data" / "roi"
 LABELS_DIR = PROJECT_ROOT / "data" / "labels"
 LABELS_CSV_PATH = LABELS_DIR / "labels.csv"
 LABELS_CACHE_DIR = LABELS_DIR / "cache"
+ALL_UFS: tuple[str, ...] = (
+    "AC",
+    "AL",
+    "AM",
+    "AP",
+    "BA",
+    "CE",
+    "DF",
+    "ES",
+    "GO",
+    "MA",
+    "MG",
+    "MS",
+    "MT",
+    "PA",
+    "PB",
+    "PE",
+    "PI",
+    "PR",
+    "RJ",
+    "RN",
+    "RO",
+    "RR",
+    "RS",
+    "SC",
+    "SE",
+    "SP",
+    "TO",
+)
+TIMELAPSE_ROOT = PROJECT_ROOT / "data" / "timelapse"
+TIMELAPSE_CACHE_DIR = PROJECT_ROOT / "data" / "cache" / "timelapse"
 KNOWN_BANDS = ("NDVI", "EVI", "BLUE", "RED", "NIR", "MIR")
 CANNED_SAMPLE_BANDS = ("NDVI", "EVI", "NIR", "MIR")
 

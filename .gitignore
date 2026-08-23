@@ -9,6 +9,7 @@ data/labels/cache/
 data/labels/*.rds
 data/labeler/
 data/cache/
+data/timelapse/
 .env
 *.tif
 .DS_Store

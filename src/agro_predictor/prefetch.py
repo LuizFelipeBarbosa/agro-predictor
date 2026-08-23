@@ -27,6 +27,7 @@ SITS_BAND_TO_STAC_ASSET = {
     "RED": "red_reflectance",
     "NIR": "NIR_reflectance",
     "MIR": "MIR_reflectance",
+    "pixel_reliability": "pixel_reliability",
 }
 
 
@@ -43,19 +44,20 @@ def _bbox(config: RunConfig) -> tuple[float, float, float, float]:
 
 
 def _fetch_stac_page(
-    config: RunConfig,
-    bbox: tuple[float, float, float, float],
+    collection: str,
+    bbox: tuple[float, ...],
+    datetime_range: str,
     page: int,
 ) -> dict:
     query = urlencode(
         {
             "bbox": ",".join(str(value) for value in bbox),
-            "datetime": f"{config.start_date}/{config.end_date}",
+            "datetime": datetime_range,
             "limit": STAC_PAGE_SIZE,
             "page": page,
         }
     )
-    url = f"{BDC_STAC_URL}/collections/{config.collection.lower()}/items?{query}"
+    url = f"{BDC_STAC_URL}/collections/{collection.lower()}/items?{query}"
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
         return json.load(response)
@@ -127,27 +129,48 @@ def filter_assets_to_roi(assets: list[dict], roi) -> list[dict]:
     return [asset for asset in assets if tile_ok[asset["tile"]]]
 
 
-def list_run_assets(config: RunConfig) -> list[dict]:
-    """List the requested band assets intersecting a run's ROI and dates."""
-    bbox = _bbox(config)
+def list_assets(
+    collection: str,
+    bbox: tuple[float, ...],
+    start_date: str,
+    end_date: str,
+    bands: tuple[str, ...],
+) -> list[dict]:
+    """List requested band assets intersecting a bounding box and date range."""
     assets = []
     page = 1
     while True:
-        features = _fetch_stac_page(config, bbox, page).get("features", [])
+        features = _fetch_stac_page(
+            collection,
+            bbox,
+            f"{start_date}/{end_date}",
+            page,
+        ).get("features", [])
         for item in features:
-            assets.extend(_assets_from_item(item, config.bands))
+            assets.extend(_assets_from_item(item, bands))
         if len(features) < STAC_PAGE_SIZE:
             break
         page += 1
 
     matched_bands = {asset["band"] for asset in assets}
-    unmatched_bands = sorted(set(config.bands) - matched_bands)
+    unmatched_bands = sorted(set(bands) - matched_bands)
     if unmatched_bands:
         raise RuntimeError(
             "No STAC assets matched requested band(s): "
             f"{', '.join(unmatched_bands)}. The BDC asset schema may have changed."
         )
     return assets
+
+
+def list_run_assets(config: RunConfig) -> list[dict]:
+    """List the requested band assets intersecting a run's ROI and dates."""
+    return list_assets(
+        config.collection,
+        _bbox(config),
+        config.start_date,
+        config.end_date,
+        config.bands,
+    )
 
 
 def _destination_path(asset: dict, dest_root: Path) -> Path:

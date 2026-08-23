@@ -29,6 +29,7 @@ source = { editable = "." }
 dependencies = [
     { name = "geopandas" },
     { name = "pandas" },
+    { name = "pillow" },
     { name = "pysits" },
     { name = "rasterio", version = "1.4.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "rasterio", version = "1.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -64,8 +65,9 @@ requires-dist = [
     { name = "geopandas", specifier = ">=1.1" },
     { name = "httpx", marker = "extra == 'labeler'", specifier = ">=0.27" },
     { name = "pandas", specifier = ">=2.2.3,<3" },
-    { name = "pystac", marker = "extra == 'labeler'", specifier = ">=1.10" },
+    { name = "pillow", specifier = ">=12.3.0" },
     { name = "pysits", specifier = ">=1.5.4" },
+    { name = "pystac", marker = "extra == 'labeler'", specifier = ">=1.10" },
     { name = "rasterio", specifier = ">=1.4.4" },
     { name = "rio-tiler", marker = "extra == 'labeler'", specifier = ">=7" },
     { name = "sqlalchemy", marker = "extra == 'labeler'", specifier = ">=2.0" },

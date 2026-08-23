@@ -10,6 +10,7 @@ dependencies = [
     # pysits 1.5.4 imports pandas._typing.Self, removed in pandas 3
     "pandas>=2.2.3,<3",
     "rasterio>=1.4.4",
+    "pillow>=12.3.0",
 ]
 
 [project.optional-dependencies]
