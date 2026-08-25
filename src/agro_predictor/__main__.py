@@ -116,16 +116,18 @@ def main() -> int:
 
     if args.command == "make-samples":
         from agro_predictor import config
-        from agro_predictor.mapbiomas import sample_state
+        from agro_predictor.mapbiomas import sample_state, stability_years_for
 
         start = args.start or config.CROP_YEAR_START
         end = args.end or config.CROP_YEAR_END
+        crop_year_end = int(end[:4])
         frame = sample_state(
             args.state,
             start,
             end,
             per_class=args.per_class,
             extra_regions=tuple(args.extra_bbox or ()),
+            stability_years=stability_years_for(crop_year_end),
         )
         if frame.empty:
             print("No usable samples found; try more windows or a larger per-class quota.")
@@ -171,9 +173,11 @@ def main() -> int:
     if args.command == "constrain-urban":
         from agro_predictor import postprocess
 
+        footprint_year = postprocess._load_end_year(args.dir)
         stats = postprocess.constrain_urban(
             args.dir,
             max_distance_m=args.max_distance_m,
+            footprint_year=footprint_year,
         )
         print(f"Reclassified {stats['reclassified_pixels']} pixel(s)")
         print("Re-run 'areas' and 'validate-map' for this run to refresh downstream stats.")

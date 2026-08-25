@@ -4,11 +4,12 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 import rasterio
 from rasterio.transform import from_bounds, rowcol
 from rasterio.warp import transform, transform_bounds
 
-from agro_predictor import postprocess
+from agro_predictor import mapbiomas, postprocess
 from conftest import PIXEL_SIZE, RASTER_CRS, TRANSFORM
 
 LABELS = ("Cerrado", "Forest", "Urban")
@@ -251,6 +252,69 @@ def test_urban_constraint_json_matches_returned_stats(make_run_dir):
         (run_dir / "urban_constraint.json").read_text(encoding="utf-8")
     )
     assert payload == stats
+
+
+@pytest.mark.parametrize(
+    ("footprint_year", "expected_year"),
+    [
+        (None, 2024),
+        (2002, 2002),
+        (2026, 2024),
+    ],
+)
+def test_constrain_urban_opens_resolved_footprint_year(
+    make_run_dir,
+    monkeypatch,
+    tmp_path,
+    footprint_year,
+    expected_year,
+):
+    class_data = np.ones((4, 4), dtype=np.uint8)
+    class_data[3, 3] = 3
+    run_dir = make_run_dir(
+        labels=LABELS,
+        class_data=class_data,
+        probability_data=_probabilities(class_data.shape),
+    )
+    builtup = _write_builtup_raster(
+        tmp_path / "offline-builtup.tif",
+        class_data.shape,
+        radius_px=1,
+    )
+    url_template = "mock://mapbiomas/brazil_coverage_{year}.tif"
+    expected_url = url_template.format(year=expected_year)
+    opened_urls = []
+    original_open = rasterio.open
+
+    def fake_raster_open(path, *args, **kwargs):
+        if path == expected_url:
+            opened_urls.append(path)
+            return original_open(builtup, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(mapbiomas, "MAPBIOMAS_URL", url_template)
+    monkeypatch.setattr(postprocess.rasterio, "open", fake_raster_open)
+    year_kwargs = {} if footprint_year is None else {"footprint_year": footprint_year}
+
+    postprocess.constrain_urban(
+        run_dir,
+        max_distance_m=MAX_DISTANCE_M,
+        **year_kwargs,
+    )
+
+    assert opened_urls == [expected_url]
+
+
+def test_load_end_year_reads_full_manifest_and_handles_legacy_or_missing_dirs(
+    make_run_dir,
+    tmp_path,
+):
+    full_run = make_run_dir(name="full", end="2002-08-31")
+    short_run = make_run_dir(name="short", short_form=True)
+
+    assert postprocess._load_end_year(full_run) == 2002
+    assert postprocess._load_end_year(short_run) is None
+    assert postprocess._load_end_year(tmp_path / "missing") is None
 
 
 def test_importing_postprocess_does_not_import_pysits():

@@ -503,7 +503,11 @@ def run(config: RunConfig) -> Path:
 
     if isinstance(config.roi, Path):
         try:
-            stats = postprocess.constrain_urban(output_dir)
+            crop_year_end = int(config.end_date[:4])
+            stats = postprocess.constrain_urban(
+                output_dir,
+                footprint_year=crop_year_end,
+            )
             print(f"Urban constraint: reclassified {stats['reclassified_pixels']} pixel(s)")
         except Exception:  # noqa: BLE001 — the classified map is already safe on disk
             traceback.print_exc()

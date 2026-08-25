@@ -23,11 +23,24 @@ from shapely.geometry import Point
 
 from agro_predictor.roi import fetch_state_boundary
 
+# Keep Collection 10 pinned: rotating collections during the historical sweep would
+# silently mix land-cover legends and methodology. Do not bump it without a
+# coordinated re-check of every already-generated year.
 MAPBIOMAS_URL = (
     "https://storage.googleapis.com/mapbiomas-public/"
     "initiatives/brasil/collection_10/lulc/coverage/brazil_coverage_{year}.tif"
 )
 STABILITY_YEARS = (2023, 2024)
+
+
+def stability_years_for(
+    crop_year_end: int,
+    latest_available: int = 2024,
+) -> tuple[int, int]:
+    """Return the capped (year - 1, year) MapBiomas stability pair."""
+    year = min(crop_year_end, latest_available)
+    return (year - 1, year)
+
 
 ExtraRegion = tuple[float, float, float, float, int]  # lon_min, lat_min, lon_max, lat_max, windows
 
@@ -83,11 +96,14 @@ def sample_state(
     seed: int = 42,
     min_windows: int = 40,
     extra_regions: tuple[ExtraRegion, ...] = (),
+    *,
+    stability_years: tuple[int, int] | None = None,
 ) -> pd.DataFrame:
     """Sample stable, homogeneous MapBiomas points across a state.
 
     Returns a sits-ready frame: longitude, latitude, start_date, end_date, label.
     """
+    years = stability_years if stability_years is not None else STABILITY_YEARS
     class_map = class_map_for_state(uf)
     os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
     boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
@@ -100,7 +116,7 @@ def sample_state(
     primary_windows = {label: set() for label in class_map.values()}
     per_window_cap = max(1, per_class // 5)
 
-    old, new = (rasterio.open(MAPBIOMAS_URL.format(year=y)) for y in STABILITY_YEARS)
+    old, new = (rasterio.open(MAPBIOMAS_URL.format(year=year)) for year in years)
     try:
         def _run_window(lon: float, lat: float, window_index: int) -> None:
             window_points = {label: [] for label in class_map.values()}

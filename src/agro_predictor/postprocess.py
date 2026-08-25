@@ -23,6 +23,7 @@ def constrain_urban(
     *,
     max_distance_m: float = DEFAULT_MAX_DISTANCE_M,
     builtup_raster: str | Path | None = None,
+    footprint_year: int | None = None,
 ) -> dict:
     """Reclassify Urban pixels far from the MapBiomas built-up footprint."""
     run_dir = Path(run_dir)
@@ -67,9 +68,17 @@ def constrain_urban(
             if np.any(urban_pixels):
                 if builtup_source is None:
                     if builtup_raster is None:
-                        from agro_predictor.mapbiomas import MAPBIOMAS_URL
+                        from agro_predictor.mapbiomas import (
+                            MAPBIOMAS_URL,
+                            stability_years_for,
+                        )
 
-                        builtup_raster = MAPBIOMAS_URL.format(year=FOOTPRINT_YEAR)
+                        url_year = (
+                            FOOTPRINT_YEAR
+                            if footprint_year is None
+                            else stability_years_for(footprint_year)[1]
+                        )
+                        builtup_raster = MAPBIOMAS_URL.format(year=url_year)
                     os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
                     builtup_source = stack.enter_context(rasterio.open(builtup_raster))
 
@@ -150,6 +159,15 @@ def _load_labels(run_dir: Path) -> list[str]:
         return []
     payload = json.loads(labels_path.read_text(encoding="utf-8"))
     return [str(label) for label in payload["labels"]]
+
+
+def _load_end_year(run_dir: Path) -> int | None:
+    labels_path = Path(run_dir) / "run_labels.json"
+    if not labels_path.exists():
+        return None
+    payload = json.loads(labels_path.read_text(encoding="utf-8"))
+    end_date = payload.get("end_date")
+    return int(end_date[:4]) if end_date is not None else None
 
 
 def _probability_path(class_path: Path) -> Path | None:

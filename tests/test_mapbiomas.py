@@ -13,6 +13,7 @@ from agro_predictor.mapbiomas import (
     _should_stop,
     class_map_for_state,
     sample_state,
+    stability_years_for,
 )
 
 
@@ -20,6 +21,7 @@ from agro_predictor.mapbiomas import (
 def sample_state_harness(monkeypatch):
     scanned = []
     window_indices = []
+    opened_urls = []
 
     boundary = Mock()
     boundary.to_crs.return_value = boundary
@@ -31,7 +33,11 @@ def sample_state_harness(monkeypatch):
 
     monkeypatch.setattr(mapbiomas, "fetch_state_boundary", lambda uf: "boundary.json")
     monkeypatch.setattr(mapbiomas.gpd, "read_file", lambda path: boundary)
-    monkeypatch.setattr(mapbiomas.rasterio, "open", lambda url: next(raster_sources))
+    def fake_raster_open(url):
+        opened_urls.append(url)
+        return next(raster_sources)
+
+    monkeypatch.setattr(mapbiomas.rasterio, "open", fake_raster_open)
 
     def fake_stable_blocks(new, old, lon, lat, window_px, class_map):
         scanned.append((lon, lat))
@@ -62,13 +68,13 @@ def sample_state_harness(monkeypatch):
 
     monkeypatch.setattr(mapbiomas, "_stable_blocks_in_window", fake_stable_blocks)
     monkeypatch.setattr(mapbiomas, "_accept_window_points", record_window_index)
-    return scanned, window_indices, old_source, new_source
+    return scanned, window_indices, opened_urls, old_source, new_source
 
 
 def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
     monkeypatch, capsys, sample_state_harness
 ):
-    scanned, window_indices, old_source, new_source = sample_state_harness
+    scanned, window_indices, _, old_source, new_source = sample_state_harness
     monkeypatch.setattr(
         mapbiomas,
         "_should_stop",
@@ -108,7 +114,7 @@ def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
 def test_sample_state_without_extra_regions_scans_only_main_windows(
     capsys, sample_state_harness
 ):
-    scanned, window_indices, _, _ = sample_state_harness
+    scanned, window_indices, _, _, _ = sample_state_harness
 
     frame = sample_state(
         "MS",
@@ -122,6 +128,49 @@ def test_sample_state_without_extra_regions_scans_only_main_windows(
     assert len(scanned) == 4
     assert window_indices == [0, 1, 2, 3]
     assert "extra region" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("crop_year_end", "expected"),
+    [
+        (2002, (2001, 2002)),
+        (2026, (2023, 2024)),
+        (2024, (2023, 2024)),
+    ],
+)
+def test_stability_years_for_caps_at_latest_available(crop_year_end, expected):
+    assert stability_years_for(crop_year_end) == expected
+
+
+@pytest.mark.parametrize(
+    ("stability_years", "expected_years"),
+    [
+        ((2001, 2002), (2001, 2002)),
+        (None, (2023, 2024)),
+    ],
+)
+def test_sample_state_opens_requested_stability_years(
+    sample_state_harness,
+    stability_years,
+    expected_years,
+):
+    _, _, opened_urls, _, _ = sample_state_harness
+    year_kwargs = (
+        {} if stability_years is None else {"stability_years": stability_years}
+    )
+
+    frame = sample_state(
+        "MS",
+        "2001-09-01",
+        "2002-08-31",
+        max_windows=0,
+        **year_kwargs,
+    )
+
+    assert frame.empty
+    assert opened_urls == [
+        mapbiomas.MAPBIOMAS_URL.format(year=year) for year in expected_years
+    ]
 
 
 def test_rr_class_map_overrides_grassland_only():
