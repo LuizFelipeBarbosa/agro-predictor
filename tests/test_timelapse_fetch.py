@@ -64,6 +64,24 @@ def test_list_month_assets_drops_dates_outside_the_month_schedule(monkeypatch):
     ]
 
 
+def test_list_month_assets_translates_unmatched_band_error(monkeypatch):
+    message = (
+        "No STAC assets matched requested band(s): EVI, pixel_reliability. "
+        "The BDC asset schema may have changed."
+    )
+
+    def fake_list_assets(*args):
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(prefetch, "list_assets", fake_list_assets)
+
+    with pytest.raises(fetch.NoAssetsPublished) as exc_info:
+        fetch.list_month_assets("2025-01")
+
+    assert isinstance(exc_info.value, RuntimeError)
+    assert str(exc_info.value) == message
+
+
 def test_fetch_month_reports_missing_tile_dates_and_bands(tmp_path, monkeypatch):
     assets = [
         _asset("tile-a", "EVI", "2025-01-01"),

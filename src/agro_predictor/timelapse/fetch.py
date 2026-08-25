@@ -9,6 +9,10 @@ from agro_predictor.timelapse import months
 TIMELAPSE_BANDS = ("EVI", "pixel_reliability")
 
 
+class NoAssetsPublished(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class FetchResult:
     month: str
@@ -30,13 +34,16 @@ def list_month_assets(month: str, roi=None) -> list[dict]:
         config.BRAZIL_BBOX["lon_max"],
         config.BRAZIL_BBOX["lat_max"],
     )
-    assets = prefetch.list_assets(
-        "mod13q1-6.1",
-        bbox,
-        dates[0].isoformat(),
-        dates[-1].isoformat(),
-        TIMELAPSE_BANDS,
-    )
+    try:
+        assets = prefetch.list_assets(
+            "mod13q1-6.1",
+            bbox,
+            dates[0].isoformat(),
+            dates[-1].isoformat(),
+            TIMELAPSE_BANDS,
+        )
+    except RuntimeError as exc:
+        raise NoAssetsPublished(str(exc)) from exc
     if roi is not None:
         assets = prefetch.filter_assets_to_roi(assets, roi)
 

@@ -131,6 +131,49 @@ def test_force_reprocesses_done_manifest(grid_spec, successful_pipeline):
     assert len(successful_pipeline["fetch"]) == 1
 
 
+def test_open_month_without_published_assets_is_skipped(
+    grid_spec,
+    successful_pipeline,
+    monkeypatch,
+    capsys,
+):
+    def raise_no_assets(*args):
+        raise fetch.NoAssetsPublished("No STAC assets matched requested band(s): EVI")
+
+    monkeypatch.setattr(backfill.fetch, "fetch_month", raise_no_assets)
+    monkeypatch.setattr(backfill, "month_is_open", lambda _month: True)
+
+    state = backfill.process_month(MONTH, grid_spec)
+
+    assert state == "open"
+    assert capsys.readouterr().out == (
+        f"{MONTH}: open, no composites published yet; skipping\n"
+    )
+    month_manifest = manifest.load_manifest(MONTH, grid_spec.grid_id)
+    assert month_manifest.data["stages"]["fetch"]["state"] == "pending"
+    assert successful_pipeline["build"] == []
+    assert successful_pipeline["verify"] == []
+    assert successful_pipeline["delete"] == []
+
+
+def test_closed_month_without_published_assets_raises(
+    grid_spec,
+    successful_pipeline,
+    monkeypatch,
+):
+    error = fetch.NoAssetsPublished("No STAC assets matched requested band(s): EVI")
+
+    def raise_no_assets(*args):
+        raise error
+
+    monkeypatch.setattr(backfill.fetch, "fetch_month", raise_no_assets)
+
+    with pytest.raises(fetch.NoAssetsPublished) as exc_info:
+        backfill.process_month(MONTH, grid_spec)
+
+    assert exc_info.value is error
+
+
 def test_verification_failure_does_not_delete_tiles(
     grid_spec,
     successful_pipeline,

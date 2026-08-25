@@ -47,7 +47,15 @@ def process_month(
             f"{free_bytes} bytes free, {MIN_FREE_BYTES} bytes required"
         )
 
-    result = fetch.fetch_month(month, config.TIMELAPSE_CACHE_DIR)
+    try:
+        result = fetch.fetch_month(month, config.TIMELAPSE_CACHE_DIR)
+    except fetch.NoAssetsPublished:
+        if not month_is_open(month):
+            raise
+        print(f"{month}: open, no composites published yet; skipping")
+        manifest.mark_stage(month_manifest, "fetch", state="pending")
+        return "open"
+
     month_manifest.data["composite_dates"] = list(result.dates)
     manifest.mark_stage(
         month_manifest,
