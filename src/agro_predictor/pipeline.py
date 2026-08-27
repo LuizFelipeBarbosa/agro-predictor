@@ -370,6 +370,26 @@ def _maybe_rebalance(samples, config: RunConfig):
     )
 
 
+def _smooth_per_tile(probs, **smooth_kwargs):
+    """Smooth each derived-cube tile with an independent chunk plan."""
+    import rpy2.robjects as ro
+    from pysits.models.data.cube import SITSCubeModel
+
+    probs._sync_instance()
+    smooth_tiles = ro.r(
+        """
+        function(cube, ...) {
+            tiles <- lapply(seq_len(nrow(cube)), function(i) {
+                message("Smoothing tile ", cube$tile[[i]])
+                sits::sits_smooth(cube[i, , drop = FALSE], ...)
+            })
+            dplyr::bind_rows(tiles)
+        }
+        """
+    )
+    return SITSCubeModel(smooth_tiles(probs._instance, **smooth_kwargs))
+
+
 def _prepare_human_training_points(
     config: RunConfig,
     output_dir: Path,
@@ -439,7 +459,6 @@ def run(config: RunConfig) -> Path:
         version=config.version,
     )
 
-    print("Applying Bayesian smoothing...")
     smooth_kwargs = {}
     if config.smooth_window_size is not None:
         smooth_kwargs["window_size"] = config.smooth_window_size
@@ -447,14 +466,19 @@ def run(config: RunConfig) -> Path:
         smooth_kwargs["neigh_fraction"] = config.smooth_neigh_fraction
     if config.smooth_smoothness is not None:
         smooth_kwargs["smoothness"] = config.smooth_smoothness
-    smoothed = sits_smooth(
-        probs,
-        output_dir=str(output_dir),
-        memsize=config.memsize_gb,
-        multicores=config.multicores,
-        version=config.version,
+    smooth_call_kwargs = {
+        "output_dir": str(output_dir),
+        "memsize": config.memsize_gb,
+        "multicores": config.multicores,
+        "version": config.version,
         **smooth_kwargs,
-    )
+    }
+    if config.smooth_per_tile:
+        print("Applying Bayesian smoothing one tile at a time...")
+        smoothed = _smooth_per_tile(probs, **smooth_call_kwargs)
+    else:
+        print("Applying Bayesian smoothing...")
+        smoothed = sits_smooth(probs, **smooth_call_kwargs)
 
     print("Labeling final map...")
     class_map = sits_label_classification(
@@ -480,6 +504,7 @@ def run(config: RunConfig) -> Path:
                 "smooth_window_size": config.smooth_window_size,
                 "smooth_neigh_fraction": config.smooth_neigh_fraction,
                 "smooth_smoothness": config.smooth_smoothness,
+                "smooth_per_tile": config.smooth_per_tile,
             },
             indent=2,
         )

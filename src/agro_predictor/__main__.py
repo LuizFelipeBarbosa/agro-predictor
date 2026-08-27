@@ -586,11 +586,12 @@ def _parse_rebalance(value: str) -> tuple[int, int]:
         ) from error
 
 
-def _smoothing_overrides(args: argparse.Namespace) -> dict[str, int | float]:
+def _smoothing_overrides(args: argparse.Namespace) -> dict[str, int | float | bool]:
     overrides = {
         "smooth_window_size": args.smooth_window_size,
         "smooth_neigh_fraction": args.smooth_neigh_fraction,
         "smooth_smoothness": args.smooth_smoothness,
+        "smooth_per_tile": True if args.smooth_per_tile else None,
     }
     return {key: value for key, value in overrides.items() if value is not None}
 
@@ -865,6 +866,11 @@ def _parse_args() -> argparse.Namespace:
         "--smooth-smoothness",
         type=float,
         help="sits_smooth Bayesian smoothing strength (omit to use the sits default)",
+    )
+    run.add_argument(
+        "--smooth-per-tile",
+        action="store_true",
+        help="smooth tiles separately to avoid a shared cross-tile chunk plan",
     )
     run.add_argument(
         "--rebalance",

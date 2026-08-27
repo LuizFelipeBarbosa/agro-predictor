@@ -93,6 +93,7 @@ class RunConfig:
     smooth_window_size: int | None = None
     smooth_neigh_fraction: float | None = None
     smooth_smoothness: float | None = None
+    smooth_per_tile: bool = False
     version: str = "v1"
     use_labels: bool = True
     # When set, train ONLY on series extracted at these points (era-calibrated
