@@ -19,10 +19,13 @@ from pathlib import Path
 from typing import Any
 
 import rasterio
+from rasterio.enums import Resampling
 from rasterio.windows import Window
 
 STATE_FILE = "smooth_recovery_state.json"
-STATE_VERSION = 1
+STATE_VERSION = 2
+MIN_VALID_PIXEL_RATIO = 0.5
+_DECIMATED_MAX_DIM = 1024
 PROBS_NAME = re.compile(
     r"^(?P<satellite>[^_]+)_(?P<sensor>[^_]+)_(?P<tile>[^_]+)_"
     r"(?P<start>\d{4}-\d{2}-\d{2})_(?P<end>\d{4}-\d{2}-\d{2})_"
@@ -267,6 +270,21 @@ def _inspect_run(run_dir: Path, requested_version: str | None) -> RunArtifacts:
     )
 
 
+def _valid_pixel_fraction(path: Path, band: int = 1) -> float:
+    with rasterio.open(path) as src:
+        out_height = min(_DECIMATED_MAX_DIM, src.height)
+        out_width = min(_DECIMATED_MAX_DIM, src.width)
+        data = src.read(
+            band,
+            out_shape=(out_height, out_width),
+            resampling=Resampling.nearest,
+        )
+        nodata = src.nodata
+        if nodata is None:
+            return 1.0
+        return float((data != nodata).mean())
+
+
 def _output_is_complete(path: Path, source: ProbabilityTile, expected_count: int) -> bool:
     if not path.is_file() or path.stat().st_size == 0:
         return False
@@ -282,6 +300,12 @@ def _output_is_complete(path: Path, source: ProbabilityTile, expected_count: int
             ):
                 return False
             output.read(window=Window(output.width - 1, output.height - 1, 1, 1))
+        probs_valid = _valid_pixel_fraction(source.path)
+        if (
+            probs_valid > 0
+            and _valid_pixel_fraction(path) < MIN_VALID_PIXEL_RATIO * probs_valid
+        ):
+            return False
     except (OSError, rasterio.errors.RasterioError):
         return False
     return True
