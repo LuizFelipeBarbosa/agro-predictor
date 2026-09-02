@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from agro_predictor import config
+from agro_predictor import config, geo
 from agro_predictor.config import CANNED_CLASSES, LABELS_CSV_PATH
 
 LABELS_SCHEMA = ("longitude", "latitude", "start_date", "end_date", "label")
@@ -36,8 +36,11 @@ def spatial_train_holdout_split(
     concentrated_cells: int = 5,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Split sits-schema points by spatial grid cell into train and holdout sets."""
-    longitudes = np.floor(df["longitude"].to_numpy(dtype=float) / cell_deg).astype(int)
-    latitudes = np.floor(df["latitude"].to_numpy(dtype=float) / cell_deg).astype(int)
+    longitudes, latitudes = geo.grid_cells(
+        df["longitude"].to_numpy(dtype=float),
+        df["latitude"].to_numpy(dtype=float),
+        cell_deg,
+    )
     row_cells = list(zip(longitudes, latitudes, strict=True))
 
     cell_rows: dict[tuple[int, int], list[int]] = {}
@@ -445,8 +448,11 @@ def holdout_conflicts(
     holdout_keys = {_dedupe_key(row) for _, row in holdout.iterrows()}
 
     def row_cells(frame: pd.DataFrame) -> list[tuple[int, int]]:
-        longitudes = np.floor(frame["longitude"].to_numpy(dtype=float) / cell_deg).astype(int)
-        latitudes = np.floor(frame["latitude"].to_numpy(dtype=float) / cell_deg).astype(int)
+        longitudes, latitudes = geo.grid_cells(
+            frame["longitude"].to_numpy(dtype=float),
+            frame["latitude"].to_numpy(dtype=float),
+            cell_deg,
+        )
         return list(zip(longitudes, latitudes, strict=True))
 
     train_cells = row_cells(train)

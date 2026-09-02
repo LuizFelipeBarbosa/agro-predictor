@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import math
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
@@ -13,7 +12,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import select
 
-from agro_predictor import config, labels, runs
+from agro_predictor import config, geo, labels, runs
 from agro_predictor.labeler.models import Annotation, Candidate, Export, SplitCell
 from agro_predictor.labeler.models import Run as DatabaseRun
 
@@ -33,13 +32,6 @@ class ExportResult:
     holdout_count: int
     skipped_not_eligible: int
     per_class: dict[str, int]
-
-
-def _cell_for_point(longitude: float, latitude: float) -> tuple[int, int]:
-    return (
-        math.floor(float(longitude) / _CELL_DEGREES),
-        math.floor(float(latitude) / _CELL_DEGREES),
-    )
 
 
 def _assign_split_cells(
@@ -173,7 +165,10 @@ def export_run(
             )
             for candidate, annotation in eligible
         ]
-        point_cells = [_cell_for_point(row["longitude"], row["latitude"]) for row in export_rows]
+        longitudes = np.array([row["longitude"] for row in export_rows], dtype=float)
+        latitudes = np.array([row["latitude"] for row in export_rows], dtype=float)
+        cols, rows = geo.grid_cells(longitudes, latitudes, _CELL_DEGREES)
+        point_cells = list(zip(cols.tolist(), rows.tolist(), strict=True))
         buckets = _assign_split_cells(session, point_cells)
 
         train_rows = []

@@ -20,7 +20,7 @@ from rasterio.warp import transform as warp_transform
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from agro_predictor import config, runs
+from agro_predictor import config, geo, runs
 from agro_predictor.labeler import db
 from agro_predictor.labeler.models import Candidate, Run
 
@@ -419,8 +419,11 @@ def _scan_tile(
                     )
                     longitude_values = np.asarray(longitude_list)
                     latitude_values = np.asarray(latitude_list)
-                longitude_cells = np.floor(longitude_values / 0.25).astype(np.int64)
-                latitude_cells = np.floor(latitude_values / 0.25).astype(np.int64)
+                longitude_cells, latitude_cells = geo.grid_cells(
+                    longitude_values,
+                    latitude_values,
+                    0.25,
+                )
                 stratified_scores = rng.random(len(flat_positions))
 
             high_confidence_scores = None

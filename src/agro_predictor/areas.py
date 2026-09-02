@@ -6,59 +6,24 @@ import traceback
 from datetime import date
 from pathlib import Path
 
-import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
 from rasterio.mask import mask
 
 from agro_predictor import config, roi, runs
+from agro_predictor.benchmarks import (
+    BENCHMARK_CATEGORIES,
+    BENCHMARKS,
+    SIGA_MS_2023_24,  # noqa: F401 - compatibility re-export
+    SIGA_MS_2024_25,  # noqa: F401 - compatibility re-export
+)
 from agro_predictor.config import (
     CLASS_NAMES,
     IBGE_STATE_AREAS_KM2,
     class_style,
 )
-
-SIGA_MS_2023_24 = {
-    "pasture": 48.3,
-    "native": 30.7,
-    "soybean": 11.8,
-    "eucalyptus": 4.1,
-    "sugarcane": 2.5,
-}
-# SIGA-MS "Uso e Ocupacao do Solo", MS 1a safra 2024/2025 (Famasul Boletim
-# SigaBov Ed. 74, Aug 2026; state total 35,714,492 ha). The full 2025/26
-# table was not yet published as of Aug 2026 — for 2025/26 maps this is
-# the freshest full benchmark; 2025/26 point references: SIGA-MS final
-# soybean 4,620,446.8 ha (~12.9% of state), CONAB 11o levantamento
-# soybean 4,372,500 ha.
-SIGA_MS_2024_25 = {
-    "pasture": 46.7,
-    "native": 30.8,
-    "soybean": 12.7,
-    "eucalyptus": 4.8,
-    "sugarcane": 2.5,
-}
-
-BENCHMARKS = {
-    "siga-ms-2023-24": SIGA_MS_2023_24,
-    "siga-ms-2024-25": SIGA_MS_2024_25,
-}
-BENCHMARK_CATEGORIES: dict[str, tuple[str, ...]] = {
-    "soybean": (
-        "Soybean",
-        "Soy_Corn",
-        "Soy_Cotton",
-        "Soy_Fallow",
-        "Soy_Millet",
-        "Soy_Sorghum",
-    ),
-    "eucalyptus": ("Planted_Forest",),
-    "native": ("Cerrado", "Forest", "Wetland", "Grassland"),
-    "pasture": ("Pasture",),
-    "sugarcane": ("Sugarcane",),
-    "water": ("Water",),
-}
+from agro_predictor.geo import pixel_area_km2
 
 
 def load_run_legend(run_dir: Path) -> list[dict]:
@@ -82,11 +47,6 @@ def load_run_legend(run_dir: Path) -> list[dict]:
         }
         for entry in legend
     ]
-
-
-def pixel_area_km2(transform) -> float:
-    """Return one raster pixel's area in square kilometres."""
-    return abs(transform.a * transform.e) / 1e6
 
 
 def merge_tiles(tifs: list[Path], dest: Path) -> None:
@@ -338,9 +298,7 @@ def compute_run_areas(
         boundary_path = config.ROI_DIR / f"{uf}_boundary.geojson"
         if not boundary_path.exists():
             roi.fetch_state_boundary(uf)
-        boundary = gpd.read_file(boundary_path)
-        if boundary.crs is None:
-            boundary = roi.load_roi(boundary_path)
+        boundary = roi.load_roi(boundary_path)
         clipped_tif = mosaic_tif.with_name(f"{mosaic_tif.stem}_clipped.tif")
         if not clipped_tif.exists() or clipped_tif.stat().st_mtime <= mosaic_tif.stat().st_mtime:
             clip_to_boundary(mosaic_tif, boundary, clipped_tif)

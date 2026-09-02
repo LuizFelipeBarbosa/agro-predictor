@@ -16,9 +16,9 @@ from rasterio.coords import BoundingBox
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
 
-from agro_predictor import config, runs
+from agro_predictor import config, geo, runs
 
-PX = 231.65635826395825
+PX = geo.MODIS_PIXEL_SIZE_M
 
 
 class StateInput(NamedTuple):

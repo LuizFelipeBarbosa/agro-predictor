@@ -12,12 +12,11 @@ from rasterio.enums import Resampling
 from rasterio.warp import reproject, transform_bounds
 from rasterio.windows import Window, from_bounds
 
-from agro_predictor import config, runs
+from agro_predictor import config, geo, runs
 
 DEFAULT_MAX_DISTANCE_M = 2000.0
 BUILTUP_CODE = 24
 FOOTPRINT_YEAR = 2024
-_MODIS_PIXEL_SIZE_M = 231.66
 
 
 def constrain_urban(
@@ -42,7 +41,7 @@ def constrain_urban(
         _write_stats(run_dir, stats)
         return stats
 
-    radius_px = round(float(max_distance_m) / _MODIS_PIXEL_SIZE_M)
+    radius_px = round(float(max_distance_m) / geo.MODIS_PIXEL_SIZE_M)
     if radius_px < 0:
         raise ValueError("max_distance_m must be non-negative")
 
