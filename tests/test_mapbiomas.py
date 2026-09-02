@@ -6,6 +6,8 @@ from shapely.geometry import box
 from agro_predictor import config, mapbiomas
 from agro_predictor.mapbiomas import (
     CLASS_MAP,
+    LEGEND_VERSION,
+    STATE_CLASS_MAP_OVERRIDES,
     _accept_window_points,
     _dedupe_points,
     _drop_reason,
@@ -93,6 +95,7 @@ def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
     )
 
     assert frame.empty
+    assert frame.attrs["legend_version"] == LEGEND_VERSION
     assert len(scanned) == 5
     assert all(10.0 <= lon <= 11.0 and -5.0 <= lat <= -4.0 for lon, lat in scanned[:2])
     assert all(20.0 <= lon <= 21.0 and -10.0 <= lat <= -9.0 for lon, lat in scanned[2:])
@@ -161,13 +164,11 @@ def test_sample_state_opens_requested_stability_years(
     assert opened_urls == [mapbiomas.MAPBIOMAS_URL.format(year=year) for year in expected_years]
 
 
-def test_rr_class_map_overrides_grassland_only():
+def test_rr_class_map_uses_plain_class_map():
     rr_class_map = class_map_for_state("RR")
 
-    assert rr_class_map[12] == "Cerrado"
-    assert all(
-        rr_class_map[class_id] == label for class_id, label in CLASS_MAP.items() if class_id != 12
-    )
+    assert rr_class_map == CLASS_MAP
+    assert rr_class_map[12] == "Grassland"
 
 
 def test_state_class_map_lookup_is_case_insensitive():
@@ -180,13 +181,30 @@ def test_state_without_override_gets_independent_class_map():
     assert ms_class_map == CLASS_MAP
     assert ms_class_map is not CLASS_MAP
     ms_class_map[12] = "Cerrado"
-    assert CLASS_MAP[12] == "Pasture"
+    assert CLASS_MAP[12] == "Grassland"
 
 
 def test_state_class_map_override_does_not_mutate_global_map():
     class_map_for_state("RR")
 
-    assert CLASS_MAP[12] == "Pasture"
+    assert CLASS_MAP[12] == "Grassland"
+
+
+def test_state_class_map_overrides_are_empty_by_default():
+    assert STATE_CLASS_MAP_OVERRIDES == {}
+
+
+def test_cotton_is_not_a_training_class():
+    assert 62 not in CLASS_MAP
+
+
+def test_forest_formation_subtypes_map_to_forest():
+    assert CLASS_MAP[5] == "Forest"
+    assert CLASS_MAP[6] == "Forest"
+
+
+def test_legend_version():
+    assert LEGEND_VERSION == "mb-c10-v3"
 
 
 def test_bare_class_ids_are_registered():
@@ -324,31 +342,31 @@ def test_accept_window_points_tracks_primary_windows_not_overflow_points():
 
 
 def test_class_ids_with_same_label_share_pools_and_caps():
-    class_12_label = CLASS_MAP[12]
-    class_15_label = CLASS_MAP[15]
-    assert class_12_label == class_15_label == "Pasture"
+    class_3_label = CLASS_MAP[3]
+    class_5_label = CLASS_MAP[5]
+    assert class_3_label == class_5_label == "Forest"
 
-    primary = {class_12_label: []}
-    overflow = {class_12_label: []}
-    primary_windows = {class_12_label: set()}
+    primary = {class_3_label: []}
+    overflow = {class_3_label: []}
+    primary_windows = {class_3_label: set()}
 
-    window_points = {class_12_label: []}
-    window_points[class_12_label].extend([(12.0, 0.0), (12.1, 0.0), (12.2, 0.0)])
-    window_points[class_15_label].extend([(15.0, 0.0), (15.1, 0.0)])
+    window_points = {class_3_label: []}
+    window_points[class_3_label].extend([(3.0, 0.0), (3.1, 0.0), (3.2, 0.0)])
+    window_points[class_5_label].extend([(5.0, 0.0), (5.1, 0.0)])
     _accept_window_points(
         primary,
         overflow,
         primary_windows,
-        class_12_label,
-        window_points["Pasture"],
+        class_3_label,
+        window_points["Forest"],
         7,
         2,
     )
 
-    assert primary["Pasture"] == [(12.0, 0.0, 7), (12.1, 0.0, 7)]
-    assert overflow["Pasture"] == [(12.2, 0.0, 7), (15.0, 0.0, 7)]
-    assert (15.1, 0.0, 7) not in primary["Pasture"] + overflow["Pasture"]
-    assert primary_windows["Pasture"] == {7}
+    assert primary["Forest"] == [(3.0, 0.0, 7), (3.1, 0.0, 7)]
+    assert overflow["Forest"] == [(3.2, 0.0, 7), (5.0, 0.0, 7)]
+    assert (5.1, 0.0, 7) not in primary["Forest"] + overflow["Forest"]
+    assert primary_windows["Forest"] == {7}
 
 
 def test_accept_window_points_keeps_collecting_after_reaching_per_class():

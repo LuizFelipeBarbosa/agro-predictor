@@ -31,6 +31,7 @@ MAPBIOMAS_URL = (
     "initiatives/brasil/collection_10/lulc/coverage/brazil_coverage_{year}.tif"
 )
 STABILITY_YEARS = (2023, 2024)
+LEGEND_VERSION = "mb-c10-v3"
 
 
 def stability_years_for(
@@ -46,12 +47,17 @@ ExtraRegion = tuple[float, float, float, float, int]  # lon_min, lat_min, lon_ma
 
 # MapBiomas class id -> training label. Mosaic/ambiguous classes are omitted
 # on purpose: a 250 m MODIS pixel of them has no single-class signature.
+# Mangrove (5) and Floodable Forest (6) are MapBiomas Forest Formation subtypes.
+# Grassland (12) is a distinct trainable class rather than a Pasture subtype.
+# Cotton (62) is dropped: weak CONAB correlation, with second-crop cotton covered by Soybean (39).
 CLASS_MAP = {
     3: "Forest",
     4: "Cerrado",
+    5: "Forest",
+    6: "Forest",
     9: "Planted_Forest",
     11: "Wetland",
-    12: "Pasture",
+    12: "Grassland",
     15: "Pasture",
     20: "Sugarcane",
     23: "Bare",
@@ -62,14 +68,9 @@ CLASS_MAP = {
     39: "Soybean",
     40: "Rice",
     46: "Coffee",
-    62: "Cotton",
 }
 
-STATE_CLASS_MAP_OVERRIDES: dict[str, dict[int, str]] = {
-    # RR's lavrado savanna is MapBiomas Grassland (12); route it to Cerrado
-    # so the state's dominant native cover is trainable.
-    "RR": {12: "Cerrado"},
-}
+STATE_CLASS_MAP_OVERRIDES: dict[str, dict[int, str]] = {}
 
 
 def class_map_for_state(uf: str) -> dict[int, str]:
@@ -208,6 +209,7 @@ def sample_state(
             for j in chosen
         ]
     frame = pd.DataFrame(rows)
+    frame.attrs["legend_version"] = LEGEND_VERSION
     if not frame.empty:
         print("Sampled per class:", frame["label"].value_counts().to_dict())
     return frame
