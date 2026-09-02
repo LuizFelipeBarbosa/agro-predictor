@@ -1,6 +1,8 @@
 """Manifest-driven orchestration for monthly timelapse backfills."""
 
 import shutil
+from collections.abc import Callable
+from concurrent.futures import Executor, ProcessPoolExecutor
 from datetime import date, timedelta
 
 from agro_predictor import config
@@ -116,11 +118,31 @@ def run_backfill(
     keep_tiles: bool = False,
     style: str = "natural",
     force: bool = False,
+    workers: int = 1,
+    pool_factory: Callable[[int], Executor] = ProcessPoolExecutor,
 ) -> None:
     """Process a sequence of months, then render the entire range once."""
+    if workers < 1:
+        raise ValueError("workers must be at least 1")
+
     national_grid = grid.load_grid()
-    for month in months:
-        process_month(month, national_grid, keep_tiles=keep_tiles, force=force)
+    if workers == 1:
+        for month in months:
+            process_month(month, national_grid, keep_tiles=keep_tiles, force=force)
+    else:
+        with pool_factory(workers) as pool:
+            futures = [
+                pool.submit(
+                    process_month,
+                    month,
+                    national_grid,
+                    keep_tiles=keep_tiles,
+                    force=force,
+                )
+                for month in months
+            ]
+            for future in futures:
+                future.result()
 
     if render:
         targets = {"national"} | ({"uf"} if ufs else set())

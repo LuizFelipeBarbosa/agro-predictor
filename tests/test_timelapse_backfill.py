@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from types import SimpleNamespace
 
@@ -254,6 +255,71 @@ def test_run_backfill_renders_full_range_once_and_can_skip_rendering(
     render_calls.clear()
     backfill.run_backfill(requested_months, render=False)
     assert render_calls == []
+
+
+def test_parallel_backfill_matches_sequential_manifests(
+    grid_spec,
+    successful_pipeline,
+    monkeypatch,
+):
+    requested_months = ["2020-01", "2020-02", "2020-03", "2020-04"]
+    monkeypatch.setattr(backfill.grid, "load_grid", lambda: grid_spec)
+
+    backfill.run_backfill(requested_months, render=False, force=True)
+    sequential_manifests = {
+        month: manifest.load_manifest(month, grid_spec.grid_id).data for month in requested_months
+    }
+
+    backfill.run_backfill(
+        requested_months,
+        render=False,
+        force=True,
+        workers=2,
+        pool_factory=ThreadPoolExecutor,
+    )
+    parallel_manifests = {
+        month: manifest.load_manifest(month, grid_spec.grid_id).data for month in requested_months
+    }
+
+    assert all(
+        month_manifest["stages"]["composite"]["state"] == "done"
+        for month_manifest in parallel_manifests.values()
+    )
+    for month in requested_months:
+        for stage in sequential_manifests[month]["stages"].values():
+            stage.pop("at")
+        for stage in parallel_manifests[month]["stages"].values():
+            stage.pop("at")
+    assert parallel_manifests == sequential_manifests
+
+
+def test_parallel_backfill_propagates_same_failure_as_sequential(
+    grid_spec,
+    successful_pipeline,
+    monkeypatch,
+):
+    requested_months = ["2020-01", "2020-02", "2020-03", "2020-04"]
+    failing_month = "2020-02"
+    monkeypatch.setattr(backfill.grid, "load_grid", lambda: grid_spec)
+    monkeypatch.setattr(
+        backfill.composite,
+        "verify_composite",
+        lambda path, _grid: path.stem != failing_month,
+    )
+
+    with pytest.raises(RuntimeError) as sequential_error:
+        backfill.run_backfill(requested_months, render=False, force=True)
+    with pytest.raises(RuntimeError) as parallel_error:
+        backfill.run_backfill(
+            requested_months,
+            render=False,
+            force=True,
+            workers=2,
+            pool_factory=ThreadPoolExecutor,
+        )
+
+    assert type(parallel_error.value) is type(sequential_error.value)
+    assert str(parallel_error.value) == str(sequential_error.value)
 
 
 def test_month_is_open_at_and_around_boundary():

@@ -52,6 +52,7 @@ def register(subparsers) -> None:
     backfill_parser.add_argument("--keep-tiles", action="store_true")
     backfill_parser.add_argument("--style", default="natural")
     backfill_parser.add_argument("--force", action="store_true")
+    backfill_parser.add_argument("--workers", type=int, default=2)
 
     fetch_parser = commands.add_parser("fetch", help="fetch one raw source month")
     fetch_parser.add_argument("--month", required=True)
@@ -240,6 +241,8 @@ def handle(args: argparse.Namespace) -> int:
             return 0
 
         elif args.timelapse_command == "backfill":
+            if args.workers < 1:
+                raise ValueError("--workers must be at least 1")
             backfill.run_backfill(
                 _month_range(args.from_month, args.to_month),
                 ufs=_parse_ufs(args.ufs),
@@ -247,6 +250,7 @@ def handle(args: argparse.Namespace) -> int:
                 keep_tiles=args.keep_tiles,
                 style=args.style,
                 force=args.force,
+                workers=args.workers,
             )
             return 0
 

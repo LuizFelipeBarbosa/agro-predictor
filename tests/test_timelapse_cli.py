@@ -112,6 +112,8 @@ def test_backfill_dispatch_passes_all_flags(monkeypatch):
             "--style",
             "contrast",
             "--force",
+            "--workers",
+            "3",
         )
     )
 
@@ -125,9 +127,41 @@ def test_backfill_dispatch_passes_all_flags(monkeypatch):
                 "keep_tiles": True,
                 "style": "contrast",
                 "force": True,
+                "workers": 3,
             },
         )
     ]
+
+
+def test_backfill_dispatch_uses_default_workers(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        cli.backfill,
+        "run_backfill",
+        lambda processed_months, **kwargs: calls.append((processed_months, kwargs)),
+    )
+
+    result = cli.handle(_parse("backfill", "--from", "2020-01", "--to", "2020-01"))
+
+    assert result == 0
+    assert calls[0][1]["workers"] == 2
+
+
+def test_backfill_rejects_non_positive_workers_before_dispatch(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(
+        cli.backfill,
+        "run_backfill",
+        lambda processed_months, **kwargs: calls.append((processed_months, kwargs)),
+    )
+
+    result = cli.handle(
+        _parse("backfill", "--from", "2020-01", "--to", "2020-01", "--workers", "0")
+    )
+
+    assert result == 1
+    assert calls == []
+    assert "--workers must be at least 1" in capsys.readouterr().out
 
 
 def test_video_dispatch_uses_default_full_range(monkeypatch, tmp_path):
