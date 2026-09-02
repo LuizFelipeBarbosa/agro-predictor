@@ -6,6 +6,7 @@ import pytest
 import rasterio
 from affine import Affine
 from rasterio.crs import CRS
+from rasterio.windows import Window
 
 from agro_predictor import config
 from agro_predictor.timelapse import annotate, cli, counter, months, render
@@ -15,6 +16,11 @@ from agro_predictor.timelapse.grid import GridSpec
 @pytest.fixture(autouse=True)
 def isolated_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TIMELAPSE_ROOT", tmp_path / "timelapse")
+    monkeypatch.setattr(
+        counter,
+        "national_mask",
+        lambda grid, _decimation: np.ones((grid.height, grid.width), dtype=bool),
+    )
 
 
 @pytest.fixture
@@ -64,8 +70,13 @@ def _write_composite(grid, month, values):
     return _write_raster(render.composite_path(month), grid, values)
 
 
-def _counter_values(path):
+def _load_json(path):
     with path.open(encoding="utf-8") as source:
+        return json.load(source)
+
+
+def _counter_values(outputs):
+    with outputs.counter_json.open(encoding="utf-8") as source:
         return json.load(source)["values"]
 
 
@@ -88,7 +99,7 @@ def _write_strip_counter_scenario(grid):
     return requested_months
 
 
-def _whole_grid_counter_values(months_list, grid):
+def _whole_grid_counter_values(months_list, grid, count_mask=None):
     streak = np.zeros((grid.height, grid.width), dtype=np.uint8)
     converted = np.zeros((grid.height, grid.width), dtype=bool)
     fill = render.FillState(grid)
@@ -115,7 +126,8 @@ def _whole_grid_counter_values(months_list, grid):
         np.minimum(streak, counter.PERSISTENCE_MONTHS, out=streak)
         streak[not_below] = 0
         converted |= streak >= counter.PERSISTENCE_MONTHS
-        values[month] = round(float(converted.sum()) * 0.0625, 1)
+        counted = converted if count_mask is None else converted & count_mask
+        values[month] = round(float(counted.sum()) * 0.0625, 1)
         del baseline, no_evidence, below, not_below
 
     return values
@@ -182,8 +194,8 @@ def test_counter_converts_at_exact_persistence_threshold_and_computes_area(grid)
         values[0, :3] = 3000
         _write_composite(grid, month, values)
 
-    output_path = counter.compute_counter(requested_months, grid)
-    values = _counter_values(output_path)
+    outputs = counter.compute_counter(requested_months, grid)
+    values = _counter_values(outputs)
 
     assert values["2020-05"] == 0.0
     assert values["2020-06"] == 0.2
@@ -238,8 +250,8 @@ def test_counter_is_sticky_and_json_supports_step_lookup(grid):
             values[0, 0] = 3000
         _write_composite(grid, month, values)
 
-    output_path = counter.compute_counter(requested_months, grid)
-    series = annotate.load_counter(output_path)
+    outputs = counter.compute_counter(requested_months, grid)
+    series = annotate.load_counter(outputs.counter_json)
 
     assert series is not None
     assert series.label == counter.COUNTER_LABEL
@@ -250,11 +262,23 @@ def test_counter_is_sticky_and_json_supports_step_lookup(grid):
     assert series.values["2020-08"] == 0.1
 
 
-def test_counter_strip_replay_matches_whole_grid_reference(grid):
+def test_counter_strip_replay_matches_whole_grid_reference(grid, monkeypatch):
     requested_months = _write_strip_counter_scenario(grid)
+    monkeypatch.setattr(
+        counter,
+        "national_mask",
+        lambda *_args: pytest.fail("legacy unmasked replay should not load the national mask"),
+    )
 
     expected = _whole_grid_counter_values(requested_months, grid)
-    actual = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=512))
+    actual = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=512,
+            mask_to_brazil=False,
+        )
+    )
 
     assert actual == expected
 
@@ -262,10 +286,24 @@ def test_counter_strip_replay_matches_whole_grid_reference(grid):
 def test_counter_multiple_strips_match_single_strip_and_reference(grid, monkeypatch):
     requested_months = _write_strip_counter_scenario(grid)
     expected = _whole_grid_counter_values(requested_months, grid)
-    single_strip = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=512))
+    single_strip = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=512,
+            mask_to_brazil=False,
+        )
+    )
 
     monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 2)
-    multiple_strips = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=4))
+    multiple_strips = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=4,
+            mask_to_brazil=False,
+        )
+    )
 
     assert multiple_strips == single_strip == expected
 
@@ -296,6 +334,9 @@ def test_counter_resumes_after_completed_strip(grid, monkeypatch):
     expected_counts["2020-08"] = 3
     assert checkpoint["next_strip"] == 1
     assert checkpoint["counts"] == expected_counts
+    assert checkpoint["window"] is None
+    assert checkpoint["masked"] is True
+    assert checkpoint["attribution"]["2020-01"] == 3
 
     monkeypatch.setattr(counter, "_write_checkpoint", write_checkpoint)
     resumed = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=4))
@@ -306,7 +347,14 @@ def test_counter_resumes_after_completed_strip(grid, monkeypatch):
 
 def test_counter_land_mask_restricts_tally(grid):
     requested_months = _write_strip_counter_scenario(grid)
-    unmasked = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=512))
+    unmasked = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=512,
+            mask_to_brazil=False,
+        )
+    )
 
     all_land = np.ones((grid.height, grid.width), dtype=bool)
     all_land_values = _counter_values(
@@ -321,8 +369,132 @@ def test_counter_land_mask_restricts_tally(grid):
         counter.compute_counter(requested_months, grid, strip_rows=512, land_mask=partial_land)
     )
 
+    expected = _whole_grid_counter_values(requested_months, grid, count_mask=partial_land)
+    assert partial_land_values == expected
     assert partial_land_values["2020-07"] < unmasked["2020-07"]
     assert partial_land_values["2020-08"] < unmasked["2020-08"]
+
+
+def test_counter_uses_national_mask_by_default(grid, monkeypatch):
+    requested_months = _write_strip_counter_scenario(grid)
+    brazil_mask = np.zeros((grid.height, grid.width), dtype=bool)
+    brazil_mask[0, 0] = True
+    calls = []
+    monkeypatch.setattr(
+        counter,
+        "national_mask",
+        lambda loaded_grid, decimation: calls.append((loaded_grid, decimation)) or brazil_mask,
+    )
+
+    actual = _counter_values(counter.compute_counter(requested_months, grid))
+
+    assert actual == _whole_grid_counter_values(requested_months, grid, count_mask=brazil_mask)
+    assert calls == [(grid, 1)]
+
+
+def test_counter_attributes_first_decline_and_groups_prodes_year(grid):
+    _write_counter_baselines(grid)
+    requested_months = months.month_range("2020-05", "2021-03")
+    for month_index, month in enumerate(requested_months, start=1):
+        values = _constant_values(grid, 5000)
+        if month_index >= 3:
+            values[0, 0] = 3000
+        if month_index <= 4 or month_index >= 6:
+            values[0, 1] = 3000
+        _write_composite(grid, month, values)
+
+    outputs = counter.compute_counter(requested_months, grid)
+    detection = _counter_values(outputs)
+    attribution = _load_json(outputs.attribution_json)
+
+    assert detection[requested_months[6]] == 0.0
+    assert detection[requested_months[7]] == 0.1
+    assert detection[requested_months[10]] == 0.1
+    assert attribution["by_month"][requested_months[2]] == 0.1
+    assert attribution["by_month"][requested_months[5]] == 0.1
+    assert attribution["by_month"][requested_months[4]] == 0.0
+    assert attribution["by_calendar_year"] == {"2020": 0.1, "2021": 0.0}
+    assert attribution["by_prodes_year"] == {"2020": 0.1, "2021": 0.1}
+    assert attribution["pixel_area_km2"] == 0.0625
+    assert attribution["masked"] is True
+
+
+def test_counter_window_matches_full_grid_restricted_to_window_mask(grid, tmp_path):
+    requested_months = _write_strip_counter_scenario(grid)
+    replay_window = Window(0, 0, 8, 10)
+    window_mask = np.ones((10, 8), dtype=bool)
+    window_mask[0, 0] = False
+    full_mask = np.zeros((grid.height, grid.width), dtype=bool)
+    full_mask[:10, :8] = window_mask
+
+    expected = _whole_grid_counter_values(requested_months, grid, count_mask=full_mask)
+    actual = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=512,
+            land_mask=window_mask,
+            window=replay_window,
+            output_dir=tmp_path / "window-output",
+        )
+    )
+
+    assert actual == expected
+
+
+def test_full_run_discards_window_checkpoint(grid, monkeypatch, capsys):
+    requested_months = _write_strip_counter_scenario(grid)
+    monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 2)
+    replay_window = Window(0, 0, grid.width, 8)
+    output_dir = config.TIMELAPSE_ROOT
+    write_checkpoint = counter._write_checkpoint
+
+    def interrupt_before_second_checkpoint(path, **checkpoint):
+        if checkpoint["next_strip"] == 2:
+            raise RuntimeError("simulated interruption")
+        write_checkpoint(path, **checkpoint)
+
+    monkeypatch.setattr(counter, "_write_checkpoint", interrupt_before_second_checkpoint)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=4,
+            land_mask=np.ones((8, grid.width), dtype=bool),
+            window=replay_window,
+            output_dir=output_dir,
+            resume=False,
+        )
+
+    checkpoint_path = output_dir / "counter.partial.json"
+    assert _load_json(checkpoint_path)["window"] == [0, 0, grid.width, 8]
+
+    monkeypatch.setattr(counter, "_write_checkpoint", write_checkpoint)
+    actual = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=4,
+            mask_to_brazil=False,
+            output_dir=output_dir,
+        )
+    )
+
+    assert actual == _whole_grid_counter_values(requested_months, grid)
+    assert "does not match this replay; discarding it" in capsys.readouterr().out
+
+
+def test_pixel_area_km2_uses_grid_transform(grid):
+    transformed_grid = GridSpec(
+        grid_id=grid.grid_id,
+        crs_wkt=grid.crs_wkt,
+        transform=Affine(300, 0, 0, 0, -200, 0),
+        width=grid.width,
+        height=grid.height,
+        nodata=grid.nodata,
+    )
+
+    assert counter.pixel_area_km2(transformed_grid) == pytest.approx(0.06)
 
 
 def test_counter_requires_all_calendar_month_baselines(grid):
@@ -345,21 +517,106 @@ def test_cli_baseline_dispatches_with_loaded_grid(grid, monkeypatch):
 
 def test_cli_counter_dispatches_range_and_prints_output(grid, monkeypatch, tmp_path, capsys):
     calls = []
-    output_path = tmp_path / "counter.json"
+    outputs = counter.CounterOutputs(
+        counter_json=tmp_path / "counter.json",
+        attribution_json=tmp_path / "counter_attribution.json",
+    )
     monkeypatch.setattr(cli.grid, "load_grid", lambda: grid)
     monkeypatch.setattr(
         cli.counter,
         "compute_counter",
-        lambda requested_months, loaded_grid: (
-            calls.append((requested_months, loaded_grid)) or output_path
+        lambda requested_months, loaded_grid, **kwargs: (
+            calls.append((requested_months, loaded_grid, kwargs)) or outputs
         ),
     )
 
     result = cli.handle(_parse("counter", "--from", "2020-01", "--to", "2020-02"))
 
     assert result == 0
-    assert calls == [(["2020-01", "2020-02"], grid)]
-    assert capsys.readouterr().out.strip() == str(output_path)
+    assert calls == [
+        (
+            ["2020-01", "2020-02"],
+            grid,
+            {
+                "strip_rows": 1024,
+                "land_mask": None,
+                "mask_to_brazil": True,
+                "window": None,
+                "output_dir": None,
+                "resume": True,
+            },
+        )
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        str(outputs.counter_json),
+        str(outputs.attribution_json),
+    ]
+
+
+def test_cli_counter_passes_window_mask_and_replay_flags(grid, monkeypatch, tmp_path, capsys):
+    calls = []
+    grid_calls = []
+    replay_window = Window(3, 4, 5, 6)
+    state_land_mask = np.ones((6, 5), dtype=bool)
+    outputs = counter.CounterOutputs(
+        counter_json=tmp_path / "counter.json",
+        attribution_json=tmp_path / "counter_attribution.json",
+    )
+    monkeypatch.setattr(cli.grid, "load_grid", lambda: grid)
+    monkeypatch.setattr(
+        cli.grid,
+        "state_window",
+        lambda loaded_grid, uf: grid_calls.append(("window", loaded_grid, uf)) or replay_window,
+    )
+    monkeypatch.setattr(
+        cli.grid,
+        "state_mask",
+        lambda loaded_grid, uf: grid_calls.append(("mask", loaded_grid, uf)) or state_land_mask,
+    )
+    monkeypatch.setattr(
+        cli.counter,
+        "compute_counter",
+        lambda requested_months, loaded_grid, **kwargs: (
+            calls.append((requested_months, loaded_grid, kwargs)) or outputs
+        ),
+    )
+
+    result = cli.handle(
+        _parse(
+            "counter",
+            "--from",
+            "2020-01",
+            "--to",
+            "2020-02",
+            "--window",
+            "xx",
+            "--no-mask",
+            "--strip-rows",
+            "512",
+            "--no-resume",
+        )
+    )
+
+    assert result == 0
+    assert calls == [
+        (
+            ["2020-01", "2020-02"],
+            grid,
+            {
+                "strip_rows": 512,
+                "land_mask": state_land_mask,
+                "mask_to_brazil": False,
+                "window": replay_window,
+                "output_dir": config.TIMELAPSE_ROOT / "windows" / "xx",
+                "resume": False,
+            },
+        )
+    ]
+    assert grid_calls == [("window", grid, "XX"), ("mask", grid, "XX")]
+    assert capsys.readouterr().out.splitlines() == [
+        str(outputs.counter_json),
+        str(outputs.attribution_json),
+    ]
 
 
 def test_cli_counter_requires_from_and_to_together(capsys):
@@ -372,7 +629,7 @@ def test_cli_counter_requires_from_and_to_together(capsys):
 def test_cli_counter_surfaces_missing_baseline_error(grid, monkeypatch, capsys):
     monkeypatch.setattr(cli.grid, "load_grid", lambda: grid)
 
-    def raise_missing_baseline(_requested_months, _grid):
+    def raise_missing_baseline(_requested_months, _grid, **_kwargs):
         raise ValueError("run `timelapse baseline` first")
 
     monkeypatch.setattr(cli.counter, "compute_counter", raise_missing_baseline)

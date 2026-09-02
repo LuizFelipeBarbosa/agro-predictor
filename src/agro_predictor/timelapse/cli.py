@@ -68,6 +68,10 @@ def register(subparsers) -> None:
         help="build the cumulative vegetation-loss counter",
     )
     _add_range_arguments(counter_parser, required=False)
+    counter_parser.add_argument("--window", metavar="UF")
+    counter_parser.add_argument("--no-mask", action="store_true")
+    counter_parser.add_argument("--strip-rows", type=int, default=1024)
+    counter_parser.add_argument("--no-resume", action="store_true")
 
     render_parser = commands.add_parser("render", help="render frames for a month range")
     _add_range_arguments(render_parser, required=True)
@@ -262,11 +266,28 @@ def handle(args: argparse.Namespace) -> int:
             return 0
 
         elif args.timelapse_command == "counter":
-            output_path = counter.compute_counter(
+            national_grid = grid.load_grid()
+            replay_window = None
+            land_mask = None
+            output_dir = None
+            if args.window is not None:
+                uf = args.window.upper()
+                replay_window = grid.state_window(national_grid, uf)
+                land_mask = grid.state_mask(national_grid, uf)
+                output_dir = config.TIMELAPSE_ROOT / "windows" / uf.lower()
+
+            outputs = counter.compute_counter(
                 _requested_months(args),
-                grid.load_grid(),
+                national_grid,
+                strip_rows=args.strip_rows,
+                land_mask=land_mask,
+                mask_to_brazil=not args.no_mask,
+                window=replay_window,
+                output_dir=output_dir,
+                resume=not args.no_resume,
             )
-            print(output_path)
+            print(outputs.counter_json)
+            print(outputs.attribution_json)
             return 0
 
         elif args.timelapse_command == "render":
