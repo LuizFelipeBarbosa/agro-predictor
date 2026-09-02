@@ -37,27 +37,82 @@ def _add_to_reservoir(
         reservoir[replacement] = position
 
 
+def _build_buffer_exclusion(
+    training_points: np.ndarray,
+    buffer_m: float,
+) -> tuple[set[tuple[int, int]], float]:
+    points = np.asarray(training_points, dtype=float)
+    if points.ndim != 2 or points.shape[1] != 2:
+        raise ValueError("training_points must have shape (n, 2)")
+
+    # This treats longitude spacing as equal to latitude spacing. Across Brazil this is off by
+    # roughly a factor of up to 1.1, causing slight east-west over- or under-exclusion.
+    fine_deg = buffer_m / 111_000.0
+    if len(points) == 0:
+        return set(), fine_deg
+
+    cell_cols, cell_rows = grid_cells(points[:, 0], points[:, 1], fine_deg)
+    occupied = set(zip(cell_cols.tolist(), cell_rows.tolist(), strict=True))
+    return occupied, fine_deg
+
+
+def _buffer_exclusion_mask(
+    longitudes: np.ndarray,
+    latitudes: np.ndarray,
+    occupied_cells: set[tuple[int, int]],
+    fine_deg: float,
+) -> np.ndarray:
+    if not occupied_cells:
+        return np.zeros(len(longitudes), dtype=bool)
+
+    cell_cols, cell_rows = grid_cells(longitudes, latitudes, fine_deg)
+    excluded = np.zeros(len(longitudes), dtype=bool)
+    # The 3x3 lookup intentionally over-excludes diagonal candidates beyond the true radius,
+    # by up to about 1.4x buffer_m in the corner case.
+    for col_offset in (-1, 0, 1):
+        for row_offset in (-1, 0, 1):
+            excluded |= np.fromiter(
+                (
+                    (int(col + col_offset), int(row + row_offset)) in occupied_cells
+                    for col, row in zip(cell_cols, cell_rows, strict=True)
+                ),
+                dtype=bool,
+                count=len(cell_cols),
+            )
+    return excluded
+
+
 def draw_map_stratified_points(
     class_tif: Path,
     legend: Sequence[LegendEntry],
     *,
     per_class: int,
     seed: int,
-    excluded_cells: set[tuple[int, int]],
+    excluded_cells: set[tuple[int, int]] = frozenset(),
+    training_points: np.ndarray | None = None,
+    buffer_m: float = 1000.0,
     cell_deg: float = 0.5,
-    oversample: int = 3,
+    oversample: int = 20,
 ) -> pd.DataFrame:
     """Draw a uniform-random reference sample of pixel centres per mapped class."""
     if per_class < 0:
         raise ValueError("per_class must be non-negative")
     if oversample < 1:
         raise ValueError("oversample must be at least 1")
+    if buffer_m <= 0:
+        raise ValueError("buffer_m must be positive")
     if cell_deg <= 0:
         raise ValueError("cell_deg must be positive")
 
     candidate_count = per_class * oversample
     rng = np.random.default_rng(seed)
     entries = [entry for entry in legend]
+    buffer_cells: set[tuple[int, int]] = set()
+    fine_deg = buffer_m / 111_000.0
+    if training_points is not None:
+        buffer_cells, fine_deg = _build_buffer_exclusion(training_points, buffer_m)
+    buffer_rejections = 0
+    cell_rejections = 0
 
     with rasterio.open(class_tif) as src:
         if src.crs is None:
@@ -83,6 +138,7 @@ def draw_map_stratified_points(
         rows = []
         for entry in active_entries:
             candidates = reservoirs[entry.code]
+            selected_count = 0
             if candidates:
                 order = rng.permutation(len(candidates))
                 candidate_rows = [candidates[index][0] for index in order]
@@ -93,19 +149,35 @@ def draw_map_stratified_points(
                 else:
                     longitudes, latitudes = warp_transform(src.crs, "EPSG:4326", list(xs), list(ys))
 
-                cell_cols, cell_rows = grid_cells(
-                    np.asarray(longitudes), np.asarray(latitudes), cell_deg
+                longitude_array = np.asarray(longitudes)
+                latitude_array = np.asarray(latitudes)
+                cell_cols, cell_rows = grid_cells(longitude_array, latitude_array, cell_deg)
+                cell_excluded = np.fromiter(
+                    (
+                        (int(cell_col), int(cell_row)) in excluded_cells
+                        for cell_col, cell_row in zip(cell_cols, cell_rows, strict=True)
+                    ),
+                    dtype=bool,
+                    count=len(cell_cols),
                 )
-                for longitude, latitude, row, col, cell_col, cell_row in zip(
+                buffer_excluded = _buffer_exclusion_mask(
+                    longitude_array,
+                    latitude_array,
+                    buffer_cells,
+                    fine_deg,
+                )
+                cell_rejections += int(cell_excluded.sum())
+                buffer_rejections += int(buffer_excluded.sum())
+                for longitude, latitude, row, col, rejected_by_cell, rejected_by_buffer in zip(
                     longitudes,
                     latitudes,
                     candidate_rows,
                     candidate_cols,
-                    cell_cols,
-                    cell_rows,
+                    cell_excluded,
+                    buffer_excluded,
                     strict=True,
                 ):
-                    if (int(cell_col), int(cell_row)) in excluded_cells:
+                    if rejected_by_cell or rejected_by_buffer:
                         continue
                     rows.append(
                         {
@@ -116,10 +188,10 @@ def draw_map_stratified_points(
                             "col": col,
                         }
                     )
-                    if sum(row_value["map_label"] == entry.name for row_value in rows) >= per_class:
+                    selected_count += 1
+                    if selected_count >= per_class:
                         break
 
-            selected_count = sum(row["map_label"] == entry.name for row in rows)
             if selected_count < per_class:
                 shortfall = per_class - selected_count
                 print(
@@ -128,7 +200,12 @@ def draw_map_stratified_points(
                     file=sys.stderr,
                 )
 
-    return pd.DataFrame(rows, columns=_DRAW_COLUMNS)
+    result = pd.DataFrame(rows, columns=_DRAW_COLUMNS)
+    result.attrs["exclusion_rejections"] = {
+        "buffer": buffer_rejections,
+        "cells": cell_rejections,
+    }
+    return result
 
 
 def label_from_mapbiomas(
@@ -243,12 +320,13 @@ def _resolve_training_csv(
     return config.LABELS_DIR / filename
 
 
-def _excluded_cells_from_csv(path: Path, cell_deg: float = 0.5) -> set[tuple[int, int]]:
+def _training_points_from_csv(path: Path) -> np.ndarray:
     if not path.exists():
         print(
-            f"warning: training CSV not found at {path}; no cells will be excluded", file=sys.stderr
+            f"warning: training CSV not found at {path}; no training points will be excluded",
+            file=sys.stderr,
         )
-        return set()
+        return np.empty((0, 2), dtype=float)
 
     training = pd.read_csv(path)
     missing = {"longitude", "latitude"} - set(training.columns)
@@ -256,11 +334,14 @@ def _excluded_cells_from_csv(path: Path, cell_deg: float = 0.5) -> set[tuple[int
         missing_text = ", ".join(sorted(missing))
         raise ValueError(f"Training CSV {path} is missing required column(s): {missing_text}")
 
-    cols, rows = grid_cells(
-        training["longitude"].to_numpy(dtype=float),
-        training["latitude"].to_numpy(dtype=float),
-        cell_deg,
-    )
+    return training.loc[:, ["longitude", "latitude"]].to_numpy(dtype=float)
+
+
+def _excluded_cells_from_points(
+    training_points: np.ndarray,
+    cell_deg: float = 0.5,
+) -> set[tuple[int, int]]:
+    cols, rows = grid_cells(training_points[:, 0], training_points[:, 1], cell_deg)
     return set(zip(cols.tolist(), rows.tolist(), strict=True))
 
 
@@ -304,6 +385,13 @@ def _purity(value: str) -> float:
     return parsed
 
 
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be positive")
+    return parsed
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Create a map-class-stratified MapBiomas reference holdout."
@@ -313,6 +401,18 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--per-class", type=_positive_int, default=50)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--train-csv", type=Path)
+    parser.add_argument(
+        "--exclusion",
+        choices=("buffer", "cells", "both"),
+        default="buffer",
+        help="training-point exclusion mode (default: buffer)",
+    )
+    parser.add_argument(
+        "--buffer-m",
+        type=_positive_float,
+        default=1000.0,
+        help="training-point buffer in metres (default: 1000)",
+    )
     parser.add_argument("--purity-min", type=_purity, default=0.6)
     parser.add_argument("--out", type=Path)
     return parser
@@ -347,14 +447,28 @@ def main(argv=None) -> int:
             manifest.start_date,
             manifest.end_date,
         )
-        excluded_cells = _excluded_cells_from_csv(training_csv)
+        training_coordinates = _training_points_from_csv(training_csv)
+        training_points = training_coordinates if args.exclusion in {"buffer", "both"} else None
+        excluded_cells = (
+            _excluded_cells_from_points(training_coordinates)
+            if args.exclusion in {"cells", "both"}
+            else set()
+        )
         drawn = draw_map_stratified_points(
             class_tif,
             manifest.legend,
             per_class=args.per_class,
             seed=args.seed,
             excluded_cells=excluded_cells,
+            training_points=training_points,
+            buffer_m=args.buffer_m,
         )
+        print(f"Exclusion mode: {args.exclusion}")
+        rejection_counts = drawn.attrs["exclusion_rejections"]
+        if args.exclusion in {"buffer", "both"}:
+            print(f"Buffer exclusion rejected {rejection_counts['buffer']} candidate(s)")
+        if args.exclusion in {"cells", "both"}:
+            print(f"Cell exclusion rejected {rejection_counts['cells']} candidate(s)")
         mapbiomas_year = mapbiomas.stability_years_for(config.crop_year_end(manifest.end_date))[1]
         kept = label_from_mapbiomas(
             drawn,

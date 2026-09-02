@@ -117,6 +117,67 @@ def test_draw_map_stratified_points_excludes_cells_and_is_deterministic(tmp_path
     assert sampled_cells.isdisjoint(excluded)
 
 
+def test_draw_map_stratified_points_excludes_nearby_training_point(tmp_path):
+    data = np.array([[1, 255, 255, 1]], dtype=np.uint8)
+    class_tif = tmp_path / "buffer-classes.tif"
+    transform = from_origin(-55.0, -20.0, 0.01, 0.01)
+    _write_raster(class_tif, data, crs="EPSG:4326", transform=transform)
+
+    near_lon, near_lat = rasterio.transform.xy(transform, 0, 0)
+    far_lon, far_lat = rasterio.transform.xy(transform, 0, 3)
+    longitude_metres_per_degree = 111_000 * np.cos(np.deg2rad(near_lat))
+    training_point = np.array(
+        [[near_lon + 300 / longitude_metres_per_degree, near_lat]],
+        dtype=float,
+    )
+
+    def planar_distance_m(longitude: float, latitude: float) -> float:
+        longitude_distance = (longitude - training_point[0, 0]) * longitude_metres_per_degree
+        latitude_distance = (latitude - training_point[0, 1]) * 111_000
+        return float(np.hypot(longitude_distance, latitude_distance))
+
+    assert planar_distance_m(near_lon, near_lat) == pytest.approx(300.0)
+    assert 2_500 < planar_distance_m(far_lon, far_lat) < 3_500
+
+    result = draw_map_stratified_points(
+        class_tif,
+        [_legend()[0]],
+        per_class=1,
+        seed=4,
+        training_points=training_point,
+        buffer_m=1000.0,
+        oversample=2,
+    )
+
+    assert result[["row", "col"]].to_records(index=False).tolist() == [(0, 3)]
+
+
+def test_draw_map_stratified_points_without_exclusion_reaches_per_class(tmp_path, capsys):
+    data = np.tile(np.repeat([1, 2, 3], 4), (4, 1)).astype(np.uint8)
+    class_tif = tmp_path / "unexcluded-classes.tif"
+    _write_raster(
+        class_tif,
+        data,
+        crs="EPSG:4326",
+        transform=from_origin(-55.0, -20.0, 0.01, 0.01),
+    )
+
+    result = draw_map_stratified_points(
+        class_tif,
+        _legend(),
+        per_class=5,
+        seed=8,
+        training_points=None,
+    )
+
+    assert result["map_label"].value_counts().to_dict() == {
+        "Forest": 5,
+        "Pasture": 5,
+        "Soybean": 5,
+    }
+    assert capsys.readouterr().err == ""
+
+
 def test_label_from_mapbiomas_keeps_pure_and_above_threshold_blocks(tmp_path):
     pixel_size = 0.00027
     transform = from_origin(-60.0, -19.0, pixel_size, pixel_size)
@@ -167,7 +228,7 @@ def test_label_from_mapbiomas_keeps_pure_and_above_threshold_blocks(tmp_path):
     assert mixed.mapbiomas_code == 39
 
 
-def test_main_writes_mapstrat_sits_csv(tmp_path, monkeypatch):
+def test_main_writes_mapstrat_sits_csv(tmp_path, monkeypatch, capsys):
     output_root = tmp_path / "output"
     labels_dir = tmp_path / "labels"
     run_name = "tiny-run"
@@ -219,11 +280,37 @@ def test_main_writes_mapstrat_sits_csv(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OUTPUT_ROOT", output_root)
     monkeypatch.setattr(config, "LABELS_DIR", labels_dir)
     monkeypatch.setattr(mapbiomas, "MAPBIOMAS_URL", str(mapbiomas_path_template))
+    training_lon, training_lat = rasterio.transform.xy(class_transform, 0, 0)
+    training_csv = labels_dir / f"mapbiomas_ms_{start_date}_{end_date}_train.csv"
+    pd.DataFrame({"longitude": [training_lon], "latitude": [training_lat]}).to_csv(
+        training_csv, index=False
+    )
 
-    return_code = main(["--run", run_name, "--state", "ms", "--per-class", "2", "--seed", "7"])
+    return_code = main(
+        [
+            "--run",
+            run_name,
+            "--state",
+            "ms",
+            "--per-class",
+            "2",
+            "--seed",
+            "7",
+            "--exclusion",
+            "buffer",
+            "--buffer-m",
+            "100",
+        ]
+    )
+    captured = capsys.readouterr()
 
     output_path = labels_dir / f"mapstrat_{run_name}.csv"
     assert return_code == 0
+    assert "Exclusion mode: buffer" in captured.out
+    rejection_line = next(
+        line for line in captured.out.splitlines() if line.startswith("Buffer exclusion rejected")
+    )
+    assert int(rejection_line.split()[3]) >= 1
     assert output_path.exists()
     output = pd.read_csv(output_path)
     assert output.columns.tolist() == [
