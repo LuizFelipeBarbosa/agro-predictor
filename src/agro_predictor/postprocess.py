@@ -25,8 +25,8 @@ BUILTUP_CODE = 24
 _PRIOR_FLOOR = 1e-4
 FOOTPRINT_DEFAULTS: dict[str, tuple[frozenset[int], float]] = {
     "Urban": (frozenset({24}), 2000.0),
-    "Sugarcane": (frozenset({20}), 5000.0),
-    "Coffee": (frozenset({46}), 3000.0),
+    "Sugarcane": (frozenset({20}), 2000.0),
+    "Coffee": (frozenset({46}), 1000.0),
     "Rice": (frozenset({40}), 3000.0),
 }
 
