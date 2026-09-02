@@ -14,6 +14,20 @@ SWEEP_ATTEMPTS="${SWEEP_ATTEMPTS:-3}"
 SUMMARY="output/year-sweep/all_years_driver.tsv"
 OVERALL_STATUS=0
 
+RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v3.env}"
+if [[ ! -f "$RECIPE_ENV" ]]; then
+  printf 'recipe environment file does not exist: %s\n' "$RECIPE_ENV" >&2
+  exit 2
+fi
+if ! source "$RECIPE_ENV"; then
+  printf 'failed to source recipe environment file: %s\n' "$RECIPE_ENV" >&2
+  exit 2
+fi
+if [[ -z "${RECIPE:-}" || -z "${RUN_SUFFIX:-}" ]]; then
+  printf 'recipe environment file is missing required values: %s\n' "$RECIPE_ENV" >&2
+  exit 2
+fi
+
 if [[ ! "$SWEEP_ATTEMPTS" =~ ^[1-9][0-9]*$ ]]; then
   printf 'SWEEP_ATTEMPTS must be a positive integer, got: %s\n' "$SWEEP_ATTEMPTS" >&2
   exit 2
@@ -28,6 +42,14 @@ run_cmd() {
   fi
 
   "$@"
+}
+
+tag_run_recipe() {
+  local run_dir="$1"
+
+  run_cmd uv run python -c \
+    'import json, sys; from pathlib import Path; path = Path(sys.argv[1]); data = json.loads(path.read_text(encoding="utf-8")); data["recipe"] = sys.argv[2]; path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")' \
+    "$run_dir/run_labels.json" "$RECIPE"
 }
 
 count_areas_ok() {
@@ -49,33 +71,37 @@ append_summary() {
   local swept_count="$2"
   local am="$3"
   local mosaic="$4"
+  local gate_status="$5"
   local timestamp
   timestamp="$(date '+%F %T')"
 
   if [[ "$DRY_RUN" == 1 ]]; then
-    printf 'DRY: summary row: %s\t%s\t%s\t%s\t%s\n' \
-      "$year" "$swept_count" "$am" "$mosaic" "$timestamp"
+    printf 'DRY: summary row: %s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$year" "$swept_count" "$am" "$mosaic" "$timestamp" "$gate_status"
     return 0
   fi
 
-  printf '%s\t%s\t%s\t%s\t%s\n' \
-    "$year" "$swept_count" "$am" "$mosaic" "$timestamp" >> "$SUMMARY"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$year" "$swept_count" "$am" "$mosaic" "$timestamp" "$gate_status" >> "$SUMMARY"
 }
 
 if [[ "$DRY_RUN" != 1 ]]; then
   mkdir -p "$(dirname "$SUMMARY")"
   [[ -f "$SUMMARY" ]] || \
-    printf 'year\tswept_count\tam\tmosaic\ttimestamp\n' > "$SUMMARY"
+    printf 'year\tswept_count\tam\tmosaic\ttimestamp\tgate_status\n' > "$SUMMARY"
 fi
 
 for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   BASE="output/year-sweep/$END_YEAR"
   STATUS="$BASE/status.tsv"
   NATIONAL_MOSAIC="$BASE/brazil_class_mosaic_$END_YEAR.tif"
+  NATIONAL_LEGEND="$BASE/national_legend_$END_YEAR.json"
 
   # Step 1: an existing national artifact means the whole year is complete.
-  if [[ -f "$NATIONAL_MOSAIC" ]]; then
-    printf 'skip year %s: %s exists\n' "$END_YEAR" "$NATIONAL_MOSAIC"
+  if [[ -f "$NATIONAL_MOSAIC" && -f "$NATIONAL_LEGEND" ]] && \
+      [[ "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("recipe", ""))' "$NATIONAL_LEGEND" 2>/dev/null)" == "$RECIPE" ]]; then
+    printf 'skip year %s: %s exists (recipe %s)\n' \
+      "$END_YEAR" "$NATIONAL_MOSAIC" "$RECIPE"
     continue
   fi
 
@@ -86,7 +112,8 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   for ((attempt = 1; attempt <= SWEEP_ATTEMPTS; attempt++)); do
     printf 'sweep year %s: attempt %d/%d\n' \
       "$END_YEAR" "$attempt" "$SWEEP_ATTEMPTS"
-    run_cmd env DRY_RUN="$DRY_RUN" scripts/run_year.sh "$END_YEAR"
+    run_cmd env DRY_RUN="$DRY_RUN" RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v3.env}" \
+      scripts/run_year.sh "$END_YEAR"
     SWEEP_EXIT=$?
 
     # Count unique states after every attempt. status.tsv is append-only, so a
@@ -122,13 +149,13 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   elif (( AREAS_OK < 26 )); then
     printf 'FAIL year %s: sweep reached only %s/26 unique areas-OK states after %s attempts\n' \
       "$END_YEAR" "$AREAS_OK" "$SWEEP_ATTEMPTS" >&2
-    append_summary "$END_YEAR" "$AREAS_OK" NOT_REACHED NOT_REACHED
+    append_summary "$END_YEAR" "$AREAS_OK" NOT_REACHED NOT_REACHED NOT_REACHED
     OVERALL_STATUS=1
     continue
   fi
 
   # Step 3: recover AM independently from its existing probability rasters.
-  AM_DIR="output/am-$((END_YEAR - 1))-$END_YEAR"
+  AM_DIR="output/am-$((END_YEAR - 1))-$END_YEAR${RUN_SUFFIX}"
   AM_AREAS="$AM_DIR/areas.json"
   AM_RESULT=FAIL
   AM_HEALED=0
@@ -140,6 +167,7 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   elif [[ "$DRY_RUN" == 1 ]]; then
     printf 'DRY: %s is missing; AM heal would run\n' "$AM_AREAS"
     run_cmd uv run python scripts/smooth_from_existing_probs.py "$AM_DIR"
+    tag_run_recipe "$AM_DIR"
     # MANDATORY: agro-predictor areas defaults to --state MS; it does not infer
     # the state from an AM run directory. Omitting --state AM silently uses the
     # wrong boundary/config instead of failing, so always pass it explicitly.
@@ -150,6 +178,8 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   else
     AM_COMMANDS_OK=1
     if ! run_cmd uv run python scripts/smooth_from_existing_probs.py "$AM_DIR"; then
+      AM_COMMANDS_OK=0
+    elif ! tag_run_recipe "$AM_DIR"; then
       AM_COMMANDS_OK=0
     else
       # MANDATORY: agro-predictor areas defaults to --state MS; it does not infer
@@ -177,10 +207,10 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   SKIPPED_STATES=none
   MOSAIC_RESULT=OK
   if [[ "$DRY_RUN" == 1 ]]; then
-    run_cmd uv run python scripts/build_national_mosaic.py "$END_YEAR"
+    run_cmd uv run python scripts/build_national_mosaic.py "$END_YEAR" --recipe "$RECIPE"
     printf 'DRY: mosaic skipped-state output is unavailable; assuming none for the planned summary\n'
   else
-    MOSAIC_OUTPUT="$(uv run python scripts/build_national_mosaic.py "$END_YEAR")"
+    MOSAIC_OUTPUT="$(uv run python scripts/build_national_mosaic.py "$END_YEAR" --recipe "$RECIPE")"
     MOSAIC_EXIT=$?
     [[ -n "$MOSAIC_OUTPUT" ]] && printf '%s\n' "$MOSAIC_OUTPUT"
 
@@ -212,15 +242,25 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
     OVERALL_STATUS=1
   fi
 
+  GATE_STATUS=PASS
+  run_cmd uv run python scripts/score_ground_truth.py \
+    --label "year-${END_YEAR}" --gate benchmarks/scorecard_gates.json
+  GATE_EXIT=$?
+  if (( GATE_EXIT != 0 )); then
+    GATE_STATUS="FAIL:$GATE_EXIT"
+    printf 'WARNING year %s: ground-truth gate command exited %d\n' \
+      "$END_YEAR" "$GATE_EXIT" >&2
+    OVERALL_STATUS=1
+  fi
+
   # Step 5: purge only this crop year's Sep-Aug raw tiles. If AM was not
   # healed, its six source tiles must remain available for a manual retry.
   START_YEAR=$((END_YEAR - 1))
-  KEEP_TILES_ARGS=()
-  if [[ "$AM_HEALED" != 1 ]]; then
-    KEEP_TILES_ARGS=(--keep-tiles 010008,010009,011008,011009,012008,012009)
-  fi
   CACHE_PURGE_ARGS=(python -m agro_predictor.cache purge
-    --start "${START_YEAR}-09-01" --end "${END_YEAR}-08-31" "${KEEP_TILES_ARGS[@]}")
+    --start "${START_YEAR}-09-01" --end "${END_YEAR}-08-31")
+  if [[ "$AM_HEALED" != 1 ]]; then
+    CACHE_PURGE_ARGS+=(--keep-tiles 010008,010009,011008,011009,012008,012009)
+  fi
   if [[ "$DRY_RUN" == 1 ]]; then
     CACHE_PURGE_ARGS+=(--dry-run)
   fi
@@ -232,7 +272,7 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   fi
 
   # Step 6: record the result without allowing one year to stop later years.
-  append_summary "$END_YEAR" "$AREAS_OK" "$AM_RESULT" "$MOSAIC_RESULT"
+  append_summary "$END_YEAR" "$AREAS_OK" "$AM_RESULT" "$MOSAIC_RESULT" "$GATE_STATUS"
 done
 
 if [[ -f "$SUMMARY" ]]; then

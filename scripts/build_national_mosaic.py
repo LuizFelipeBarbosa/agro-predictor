@@ -19,6 +19,9 @@ from rasterio.transform import from_origin
 from agro_predictor import benchmarks, config, geo, runs
 
 PX = geo.MODIS_PIXEL_SIZE_M
+CANNED_ROTATION_CLASSES = frozenset(
+    {"Soy_Corn", "Soy_Cotton", "Soy_Fallow", "Soy_Millet", "Soy_Sorghum"}
+)
 
 
 class StateInput(NamedTuple):
@@ -41,7 +44,24 @@ def build_global_code_map(classes: Sequence) -> dict[str, int]:
     return {style.name: index + 1 for index, style in enumerate(classes)}
 
 
-def resolve_run_dir(output_root: Path, uf: str, end_year: int) -> Path | None:
+def _read_run_recipe(run_dir: Path) -> str:
+    """Return a run's declared recipe, treating legacy manifests as v1."""
+    try:
+        manifest = json.loads((run_dir / "run_labels.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return "v1"
+
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("recipe"), str):
+        return "v1"
+    return manifest["recipe"]
+
+
+def resolve_run_dir(
+    output_root: Path,
+    uf: str,
+    end_year: int,
+    recipe: str | None = None,
+) -> Path | None:
     """Resolve a state's highest-versioned run directory, if one exists."""
     output_root = Path(output_root)
     base_name = f"{uf.lower()}-{end_year - 1}-{end_year}"
@@ -57,6 +77,11 @@ def resolve_run_dir(output_root: Path, uf: str, end_year: int) -> Path | None:
         suffix = path.name.removeprefix(prefix)
         if suffix.isdigit() and int(suffix) >= 2:
             candidates.append((int(suffix), path))
+
+    if recipe is not None:
+        candidates = [
+            candidate for candidate in candidates if _read_run_recipe(candidate[1]) == recipe
+        ]
 
     if not candidates:
         return None
@@ -121,16 +146,20 @@ def build_national_mosaic(
     ufs: Sequence[str],
     output_root: Path,
     out_dir: Path,
+    recipe: str | None = None,
+    allow_mixed: bool = False,
+    allow_canned: bool = False,
 ) -> BuildResult:
     """Build the national raster and its pinned legend/stats metadata."""
     global_code = build_global_code_map(config.CLASSES)
     state_inputs: list[StateInput] = []
     skipped_states: list[str] = []
     sources: dict[str, str] = {}
+    recipes: dict[str, str] = {}
 
     for uf in ufs:
         uf = uf.upper()
-        run_dir = resolve_run_dir(output_root, uf, end_year)
+        run_dir = resolve_run_dir(output_root, uf, end_year, recipe=recipe)
         if run_dir is None:
             print(f"warning: skipping {uf}: no run directory found", file=sys.stderr)
             skipped_states.append(uf)
@@ -154,16 +183,35 @@ def build_national_mosaic(
             continue
 
         labels = [entry.name for entry in runs.load_manifest(run_dir).legend]
+        canned_labels = sorted(CANNED_ROTATION_CLASSES.intersection(labels))
+        if canned_labels and not allow_canned:
+            print(
+                f"warning: skipping {uf}: run directory {run_dir} contains canned rotation "
+                f"class(es): {', '.join(canned_labels)} "
+                "(pass --allow-canned to include)",
+                file=sys.stderr,
+            )
+            skipped_states.append(uf)
+            continue
         lut = build_lut(labels, global_code, uf=uf, run_dir=run_dir)
+        resolved_recipe = _read_run_recipe(run_dir)
 
         with rasterio.open(raster_path) as src:
             if src.count != 1 or src.dtypes[0] != "uint8":
                 raise RuntimeError(f"expected a single-band uint8 raster: {raster_path}")
             state_inputs.append(StateInput(uf, run_dir, raster_path, src.bounds, src.crs, lut))
         sources[uf] = raster_path.relative_to(output_root).as_posix()
+        recipes[uf] = resolved_recipe
 
     if not state_inputs:
         raise RuntimeError("no usable state mosaics were found")
+
+    resolved_recipes = set(recipes.values())
+    if len(resolved_recipes) > 1 and not allow_mixed:
+        state_recipes = ", ".join(f"{uf}={value}" for uf, value in sorted(recipes.items()))
+        raise RuntimeError(
+            f"mixing recipes across states: {state_recipes} (pass --allow-mixed to override)"
+        )
 
     left = min(state.bounds.left for state in state_inputs)
     top = max(state.bounds.top for state in state_inputs)
@@ -210,7 +258,14 @@ def build_national_mosaic(
         "stats": stats,
         "skipped_states": skipped_states,
         "sources": sources,
+        "recipes": recipes,
     }
+    if recipe is not None:
+        metadata["recipe"] = recipe
+    elif len(resolved_recipes) == 1:
+        metadata["recipe"] = next(iter(resolved_recipes))
+    else:
+        metadata["recipe"] = "mixed"
     json_path = out_dir / f"national_legend_{end_year}.json"
     json_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return BuildResult(tif_path, json_path, metadata)
@@ -242,6 +297,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="ALL or a comma-separated list of UF codes (default: ALL)",
     )
     parser.add_argument("--out", type=Path, help="output directory")
+    parser.add_argument("--recipe", help="only include state runs produced by this recipe")
+    parser.add_argument(
+        "--allow-mixed",
+        action="store_true",
+        help="allow state runs with different recipes",
+    )
+    parser.add_argument(
+        "--allow-canned",
+        action="store_true",
+        help="include runs whose legends contain canned rotation classes",
+    )
     return parser
 
 
@@ -254,7 +320,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(error))
 
     out_dir = args.out or config.OUTPUT_ROOT / "year-sweep" / str(args.crop_year_end)
-    result = build_national_mosaic(args.crop_year_end, ufs, config.OUTPUT_ROOT, out_dir)
+    try:
+        result = build_national_mosaic(
+            args.crop_year_end,
+            ufs,
+            config.OUTPUT_ROOT,
+            out_dir,
+            recipe=args.recipe,
+            allow_mixed=args.allow_mixed,
+            allow_canned=args.allow_canned,
+        )
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
 
     skipped = result.metadata["skipped_states"]
     included_count = len(result.metadata["sources"])

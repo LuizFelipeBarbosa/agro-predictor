@@ -30,6 +30,21 @@ if (( END_YEAR < 2 )); then
   exit 2
 fi
 
+RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v3.env}"
+if [[ ! -f "$RECIPE_ENV" ]]; then
+  printf 'recipe environment file does not exist: %s\n' "$RECIPE_ENV" >&2
+  exit 2
+fi
+if ! source "$RECIPE_ENV"; then
+  printf 'failed to source recipe environment file: %s\n' "$RECIPE_ENV" >&2
+  exit 2
+fi
+if [[ -z "${RECIPE:-}" || -z "${RUN_FLAGS:-}" || -z "${RUN_SUFFIX:-}" || \
+      -z "${PER_CLASS:-}" || -z "${MAPSTRAT_PER_CLASS:-}" ]]; then
+  printf 'recipe environment file is missing required values: %s\n' "$RECIPE_ENV" >&2
+  exit 2
+fi
+
 # Sep DOY 257 falls on Sep 13 in leap years and Sep 14 otherwise. Apply the
 # Gregorian century exception explicitly so historical and future sweeps agree.
 crop_year_start() {
@@ -82,6 +97,28 @@ run_cmd() {
   "$@" >> "$log" 2>&1
 }
 
+tag_run_recipe() {
+  local log="$1"
+  local run_dir="$2"
+
+  run_cmd "$log" uv run python -c \
+    'import json, sys; from pathlib import Path; path = Path(sys.argv[1]); data = json.loads(path.read_text(encoding="utf-8")); data["recipe"] = sys.argv[2]; path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")' \
+    "$run_dir/run_labels.json" "$RECIPE"
+}
+
+copy_artifact() {
+  local log="$1"
+  local source="$2"
+  local destination="$3"
+
+  if [[ "$DRY_RUN" == 1 ]]; then
+    printf 'DRY: cp %q %q\n' "$source" "$destination"
+    return 0
+  fi
+
+  cp "$source" "$destination" >> "$log" 2>&1
+}
+
 skip_artifact() {
   printf 'skip: %s exists\n' "$1"
 }
@@ -129,7 +166,7 @@ for UF in "${STATE_LIST[@]}"; do
   samples="data/labels/mapbiomas_${uf}_${START}_${END}.csv"
   train="data/labels/mapbiomas_${uf}_${START}_${END}_train.csv"
   holdout="data/labels/mapbiomas_${uf}_${START}_${END}_holdout.csv"
-  run_name="${uf}-${START_YEAR}-${END_YEAR}"
+  run_name="${uf}-${START_YEAR}-${END_YEAR}${RUN_SUFFIX}"
   run_dir="output/$run_name"
   mosaic="$run_dir/${run_name}_class_mosaic.tif"
   areas="$run_dir/areas.json"
@@ -185,11 +222,20 @@ for UF in "${STATE_LIST[@]}"; do
 
   # The class mosaic, rather than an intermediate run file, proves that the
   # state classification reached its required output.
+  run_created=""
   if [[ -f "$mosaic" ]]; then
     skip_artifact "$mosaic"
   elif ! run_cmd "$log" uv run agro-predictor run \
     --preset full --state "$UF" --start "$START" --end "$END" \
-    --no-labels --samples-csv "$train" --local-data; then
+    --no-labels --samples-csv "$train" --local-data \
+    $RUN_FLAGS --name "$run_name"; then
+    note "$UF" run FAIL
+    record_summary "$UF" run FAIL
+    continue
+  else
+    run_created=1
+  fi
+  if [[ -n "$run_created" ]] && ! tag_run_recipe "$log" "$run_dir"; then
     note "$UF" run FAIL
     record_summary "$UF" run FAIL
     continue
@@ -204,6 +250,41 @@ for UF in "${STATE_LIST[@]}"; do
     continue
   fi
   note "$UF" areas OK
+
+  accuracy="${run_dir}/validation/accuracy.json"
+  accuracy_balanced="${run_dir}/validation/accuracy_balanced.json"
+  accuracy_mapstrat="${run_dir}/validation/accuracy_mapstrat.json"
+  mapstrat_points="data/labels/mapstrat_$(basename "$run_dir").csv"
+
+  if [[ -f "$accuracy_mapstrat" ]]; then
+    skip_artifact "$accuracy_mapstrat"
+    note "$UF" validate OK
+    note "$UF" mapstrat OK
+  elif ! run_cmd "$log" uv run agro-predictor validate-map \
+    --dir "$run_dir" --points "$holdout" --state "$UF"; then
+    note "$UF" validate FAIL
+    [[ "$DRY_RUN" == 1 ]] || printf '%s validate FAIL\n' "$UF" >> "$log"
+  elif ! copy_artifact "$log" "$accuracy" "$accuracy_balanced"; then
+    note "$UF" validate FAIL
+    [[ "$DRY_RUN" == 1 ]] || printf '%s validate FAIL\n' "$UF" >> "$log"
+  else
+    note "$UF" validate OK
+    if ! run_cmd "$log" uv run python scripts/make_map_holdout.py \
+      --run "$(basename "$run_dir")" --state "$UF" --train-csv "$train" \
+      --per-class "$MAPSTRAT_PER_CLASS"; then
+      note "$UF" mapstrat FAIL
+      [[ "$DRY_RUN" == 1 ]] || printf '%s mapstrat FAIL\n' "$UF" >> "$log"
+    elif ! run_cmd "$log" uv run agro-predictor validate-map \
+      --dir "$run_dir" --points "$mapstrat_points" --state "$UF"; then
+      note "$UF" mapstrat FAIL
+      [[ "$DRY_RUN" == 1 ]] || printf '%s mapstrat FAIL\n' "$UF" >> "$log"
+    elif ! copy_artifact "$log" "$accuracy" "$accuracy_mapstrat"; then
+      note "$UF" mapstrat FAIL
+      [[ "$DRY_RUN" == 1 ]] || printf '%s mapstrat FAIL\n' "$UF" >> "$log"
+    else
+      note "$UF" mapstrat OK
+    fi
+  fi
 
   note "$UF" done OK
   record_summary "$UF" areas OK

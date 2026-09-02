@@ -36,13 +36,15 @@ def _write_state(
     row_offset: int = 0,
     version: int = 1,
     raster_names: tuple[str, ...] | None = None,
+    recipe: str | None = None,
 ) -> Path:
     suffix = "" if version == 1 else f"-v{version}"
     run_dir = output_root / f"{uf.lower()}-{end_year - 1}-{end_year}{suffix}"
     run_dir.mkdir(parents=True)
-    (run_dir / "run_labels.json").write_text(
-        json.dumps({"labels": labels, "version": "v1"}), encoding="utf-8"
-    )
+    manifest = {"labels": labels, "version": "v1"}
+    if recipe is not None:
+        manifest["recipe"] = recipe
+    (run_dir / "run_labels.json").write_text(json.dumps(manifest), encoding="utf-8")
     transform = from_origin(LEFT + col_offset * PX, TOP - row_offset * PX, PX, PX)
     if raster_names is None:
         raster_names = (f"{run_dir.name}_class_mosaic_clipped.tif",)
@@ -97,6 +99,132 @@ def test_resolve_run_dir_uses_highest_version_and_fallback(tmp_path):
 
     assert mosaic_builder.resolve_run_dir(output_root, "GO", 2002) == version_10
     assert mosaic_builder.resolve_run_dir(output_root, "MT", 2002) is None
+
+
+def test_resolve_run_dir_filters_recipe_before_selecting_highest_version(tmp_path):
+    output_root = tmp_path / "output"
+    data = np.array([[1]], dtype=np.uint8)
+    _write_state(output_root, "GO", 2002, data, ["Forest"], version=2, recipe="v3")
+    selected = _write_state(
+        output_root,
+        "GO",
+        2002,
+        data,
+        ["Forest"],
+        version=3,
+        recipe="v3",
+    )
+    _write_state(output_root, "GO", 2002, data, ["Forest"], version=10)
+
+    assert mosaic_builder.resolve_run_dir(output_root, "GO", 2002, recipe="v3") == selected
+    assert mosaic_builder.resolve_run_dir(output_root, "GO", 2002, recipe="v2") is None
+
+
+def test_build_mosaic_filters_recipe_and_records_recipe_metadata(tmp_path):
+    output_root = tmp_path / "output"
+    data = np.array([[1]], dtype=np.uint8)
+    _write_state(output_root, "AC", 2002, data, ["Cerrado"])
+    selected = _write_state(
+        output_root,
+        "AC",
+        2002,
+        data,
+        ["Forest"],
+        version=3,
+        recipe="v3",
+    )
+    _write_state(output_root, "AL", 2002, data, ["Forest"], col_offset=1)
+
+    result = mosaic_builder.build_national_mosaic(
+        2002,
+        ("AC", "AL"),
+        output_root,
+        tmp_path / "national",
+        recipe="v3",
+    )
+
+    assert result.metadata["skipped_states"] == ["AL"]
+    assert result.metadata["sources"] == {
+        "AC": f"{selected.name}/{selected.name}_class_mosaic_clipped.tif"
+    }
+    assert result.metadata["recipe"] == "v3"
+    assert result.metadata["recipes"] == {"AC": "v3"}
+
+
+def test_build_mosaic_refuses_mixed_recipes_unless_allowed(tmp_path):
+    output_root = tmp_path / "output"
+    data = np.array([[1]], dtype=np.uint8)
+    _write_state(output_root, "AC", 2002, data, ["Forest"])
+    _write_state(
+        output_root,
+        "GO",
+        2002,
+        data,
+        ["Cerrado"],
+        col_offset=1,
+        recipe="v3",
+    )
+
+    with pytest.raises(RuntimeError) as raised:
+        mosaic_builder.build_national_mosaic(2002, ("AC", "GO"), output_root, tmp_path / "national")
+    assert "AC=v1" in str(raised.value)
+    assert "GO=v3" in str(raised.value)
+
+    result = mosaic_builder.build_national_mosaic(
+        2002,
+        ("AC", "GO"),
+        output_root,
+        tmp_path / "national",
+        allow_mixed=True,
+    )
+    assert result.metadata["recipe"] == "mixed"
+    assert result.metadata["recipes"] == {"AC": "v1", "GO": "v3"}
+
+
+def test_build_mosaic_skips_canned_classes_unless_allowed(tmp_path, capsys):
+    output_root = tmp_path / "output"
+    data = np.array([[1]], dtype=np.uint8)
+    _write_state(output_root, "AC", 2002, data, ["Forest"])
+    canned_run = _write_state(
+        output_root,
+        "GO",
+        2002,
+        data,
+        ["Soy_Millet"],
+        col_offset=1,
+    )
+
+    result = mosaic_builder.build_national_mosaic(
+        2002, ("AC", "GO"), output_root, tmp_path / "national"
+    )
+    captured = capsys.readouterr()
+    assert result.metadata["skipped_states"] == ["GO"]
+    assert "GO" in captured.err
+    assert str(canned_run) in captured.err
+    assert "Soy_Millet" in captured.err
+
+    allowed = mosaic_builder.build_national_mosaic(
+        2002,
+        ("AC", "GO"),
+        output_root,
+        tmp_path / "national",
+        allow_canned=True,
+    )
+    assert allowed.metadata["skipped_states"] == []
+    assert set(allowed.metadata["sources"]) == {"AC", "GO"}
+
+
+def test_main_returns_two_and_prints_error_for_mixed_recipes(tmp_path, monkeypatch, capsys):
+    output_root = tmp_path / "output"
+    data = np.array([[1]], dtype=np.uint8)
+    _write_state(output_root, "AC", 2002, data, ["Forest"])
+    _write_state(output_root, "GO", 2002, data, ["Cerrado"], recipe="v3")
+    monkeypatch.setattr(mosaic_builder.config, "OUTPUT_ROOT", output_root)
+
+    exit_code = mosaic_builder.main(["2002", "--ufs", "AC,GO", "--out", str(tmp_path / "national")])
+
+    assert exit_code == 2
+    assert "error: mixing recipes across states" in capsys.readouterr().err
 
 
 def test_build_mosaic_offsets_overlap_and_records_skipped_state(tmp_path):
