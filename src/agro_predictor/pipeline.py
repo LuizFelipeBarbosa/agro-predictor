@@ -233,15 +233,13 @@ def _filter_full_series(samples, steps: int = EXPECTED_TIMELINE_STEPS):
 
 
 def _class_counts(samples) -> Counter[str]:
-    try:
+    if isinstance(samples, pd.DataFrame) and "label" in samples.columns:
         counts = samples["label"].value_counts()
-        if int(counts.sum()) != len(samples):
-            raise ValueError("label counts do not cover every sample")
-        return Counter({str(label): int(count) for label, count in counts.items()})
-    except Exception:  # noqa: BLE001 -- use R as a compatibility fallback for pysits models
-        # Deliberate private-attribute access is contained at the pysits/R boundary.
-        labels = list(samples._instance.rx2("label"))
-        return Counter(str(label) for label in labels)
+        if int(counts.sum()) == len(samples):
+            return Counter({str(label): int(count) for label, count in counts.items()})
+    # Deliberate private-attribute access is contained at the pysits/R boundary.
+    labels = list(samples._instance.rx2("label"))
+    return Counter(str(label) for label in labels)
 
 
 def _filter_samples_by_labels(samples, labels: list[str]):
@@ -411,17 +409,8 @@ def _prepare_human_training_points(
     return merged_path, stats
 
 
-def run(config: RunConfig) -> Path:
-    validate_human_labels_config(config)
-    _configure_gdal_http()
-    output_dir = config.output_dir
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    print(f"Building {config.collection} cube: {config.start_date} .. {config.end_date}")
-    cube = build_cube(config)
-
-    print("Loading training samples and training random forest...")
-    labels_frame = load_labels()
+def _load_training_samples(config: RunConfig, cube, output_dir: Path):
+    """Select era samples or canned samples with optional labels for this run."""
     if config.samples_csv:
         if config.human_labels_csv is not None:
             training_csv, merge_stats = _prepare_human_training_points(config, output_dir)
@@ -441,21 +430,11 @@ def run(config: RunConfig) -> Path:
     else:
         samples = load_run_samples(config)
         samples = align_samples_to_cube(samples, cube)
-    samples = _maybe_rebalance(samples, config)
-    model = sits_train(samples, _make_ml_method(config))
-    _save_rds(model, output_dir / "model.rds")
+    return samples
 
-    print(f"Classifying (memsize={config.memsize_gb}GB, multicores={config.multicores})...")
-    probs = sits_classify(
-        cube,
-        ml_model=model,
-        roi=load_roi(config.roi),
-        output_dir=str(output_dir),
-        memsize=config.memsize_gb,
-        multicores=config.multicores,
-        version=config.version,
-    )
 
+def _smooth_probabilities(probs_cube, config: RunConfig, output_dir: Path):
+    """Smooth probabilities with configured optional parameters, optionally per tile."""
     smooth_kwargs = {}
     if config.smooth_window_size is not None:
         smooth_kwargs["window_size"] = config.smooth_window_size
@@ -472,36 +451,21 @@ def run(config: RunConfig) -> Path:
     }
     if config.smooth_per_tile:
         print("Applying Bayesian smoothing one tile at a time...")
-        smoothed = _smooth_per_tile(probs, **smooth_call_kwargs)
+        smoothed = _smooth_per_tile(probs_cube, **smooth_call_kwargs)
     else:
         print("Applying Bayesian smoothing...")
-        smoothed = sits_smooth(probs, **smooth_call_kwargs)
+        smoothed = sits_smooth(probs_cube, **smooth_call_kwargs)
+    return smoothed
 
-    print("Labeling final map...")
-    class_map = sits_label_classification(
-        smoothed,
-        output_dir=str(output_dir),
-        memsize=config.memsize_gb,
-        multicores=config.multicores,
-        version=config.version,
-    )
 
-    labels = [str(label) for label in sits_labels(class_map)]
-    runs.write_run_manifest(
-        output_dir,
-        labels=labels,
-        version=config.version,
-        start_date=config.start_date,
-        end_date=config.end_date,
-        bands=config.bands,
-        num_trees=config.num_trees,
-        mtry=config.mtry,
-        rebalance=config.rebalance,
-        smooth_window_size=config.smooth_window_size,
-        smooth_neigh_fraction=config.smooth_neigh_fraction,
-        smooth_smoothness=config.smooth_smoothness,
-        smooth_per_tile=config.smooth_per_tile,
-    )
+def _write_optional_review(
+    config: RunConfig,
+    output_dir: Path,
+    labels_frame,
+    class_map,
+    smoothed,
+) -> None:
+    """Write training labels and an optional review for runs that use labels."""
     if config.use_labels and not labels_frame.empty:
         canonical_frame(labels_frame).to_csv(output_dir / "training_labels.csv", index=False)
         try:
@@ -515,6 +479,9 @@ def run(config: RunConfig) -> Path:
         except Exception as error:  # noqa: BLE001 — review is optional after a finished run
             print(f"Review export failed ({error}); run labels review for this run later.")
 
+
+def _apply_urban_constraint(config: RunConfig, output_dir: Path) -> None:
+    """Apply the urban constraint to state runs whose ROI is a boundary path."""
     if isinstance(config.roi, Path):
         try:
             footprint_year = crop_year_end(config.end_date)
@@ -531,6 +498,52 @@ def run(config: RunConfig) -> Path:
                 f"(then re-run 'areas' and 'validate-map' to refresh stats)"
             )
 
+
+def run(config: RunConfig) -> Path:
+    validate_human_labels_config(config)
+    _configure_gdal_http()
+    output_dir = config.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"Building {config.collection} cube: {config.start_date} .. {config.end_date}")
+    cube = build_cube(config)
+    print("Loading training samples and training random forest...")
+    labels_frame = load_labels()
+    samples = _load_training_samples(config, cube, output_dir)
+    samples = _maybe_rebalance(samples, config)
+    model = sits_train(samples, _make_ml_method(config))
+    _save_rds(model, output_dir / "model.rds")
+
+    processing_kwargs = {
+        "output_dir": str(output_dir),
+        "memsize": config.memsize_gb,
+        "multicores": config.multicores,
+        "version": config.version,
+    }
+    print(f"Classifying (memsize={config.memsize_gb}GB, multicores={config.multicores})...")
+    probs = sits_classify(cube, ml_model=model, roi=load_roi(config.roi), **processing_kwargs)
+    smoothed = _smooth_probabilities(probs, config, output_dir)
+
+    print("Labeling final map...")
+    class_map = sits_label_classification(smoothed, **processing_kwargs)
+    labels = [str(label) for label in sits_labels(class_map)]
+    runs.write_run_manifest(
+        output_dir,
+        labels=labels,
+        version=config.version,
+        start_date=config.start_date,
+        end_date=config.end_date,
+        bands=config.bands,
+        num_trees=config.num_trees,
+        mtry=config.mtry,
+        rebalance=config.rebalance,
+        smooth_window_size=config.smooth_window_size,
+        smooth_neigh_fraction=config.smooth_neigh_fraction,
+        smooth_smoothness=config.smooth_smoothness,
+        smooth_per_tile=config.smooth_per_tile,
+    )
+    _write_optional_review(config, output_dir, labels_frame, class_map, smoothed)
+    _apply_urban_constraint(config, output_dir)
     _finalize(output_dir, config.name, config)
     print(f"Done. Outputs in {output_dir}")
     return output_dir
