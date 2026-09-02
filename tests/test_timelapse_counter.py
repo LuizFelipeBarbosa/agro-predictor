@@ -69,6 +69,58 @@ def _counter_values(path):
         return json.load(source)["values"]
 
 
+def _write_strip_counter_scenario(grid):
+    _write_counter_baselines(grid)
+    may_baseline = _constant_values(grid, 5000)
+    may_baseline[2, 0] = grid.nodata
+    _write_raster(counter.baseline_path("05"), grid, may_baseline)
+
+    requested_months = months.month_range("2020-01", "2020-08")
+    persistent_pixels = ((0, 0), (3, 1), (4, 2), (7, 3), (8, 4), (29, 5), (2, 0))
+    for month in requested_months:
+        if month == "2020-04":
+            continue
+        values = _constant_values(grid, 5000)
+        for row, column in persistent_pixels:
+            values[row, column] = 3000
+        values[1, 0] = 5000 if month == "2020-05" else 3000
+        _write_composite(grid, month, values)
+    return requested_months
+
+
+def _whole_grid_counter_values(months_list, grid):
+    streak = np.zeros((grid.height, grid.width), dtype=np.uint8)
+    converted = np.zeros((grid.height, grid.width), dtype=bool)
+    fill = render.FillState(grid)
+    values = {}
+
+    for month in months_list:
+        composite_path = render.composite_path(month)
+        if not composite_path.exists():
+            continue
+
+        with rasterio.open(composite_path) as source:
+            composite = source.read(1).astype(np.int16, copy=False)
+        fill.update(composite)
+        del composite
+
+        with rasterio.open(counter.baseline_path(month[-2:])) as source:
+            baseline = source.read(1).astype(np.int16, copy=False)
+
+        no_evidence = ~fill.valid | (baseline == grid.nodata)
+        below = ~no_evidence & (fill.filled < (baseline - counter.THRESHOLD_EVI))
+        not_below = ~no_evidence & ~below
+
+        np.add(streak, 1, out=streak, where=below)
+        np.minimum(streak, counter.PERSISTENCE_MONTHS, out=streak)
+        streak[not_below] = 0
+        converted |= streak >= counter.PERSISTENCE_MONTHS
+        values[month] = round(float(converted.sum()) * 0.0625, 1)
+        del baseline, no_evidence, below, not_below
+
+    return values
+
+
 def _parse(*arguments):
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -196,6 +248,81 @@ def test_counter_is_sticky_and_json_supports_step_lookup(grid):
     assert "2020-07" not in series.values
     assert annotate.counter_value(series, "2020-07") == 0.1
     assert series.values["2020-08"] == 0.1
+
+
+def test_counter_strip_replay_matches_whole_grid_reference(grid):
+    requested_months = _write_strip_counter_scenario(grid)
+
+    expected = _whole_grid_counter_values(requested_months, grid)
+    actual = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=512))
+
+    assert actual == expected
+
+
+def test_counter_multiple_strips_match_single_strip_and_reference(grid, monkeypatch):
+    requested_months = _write_strip_counter_scenario(grid)
+    expected = _whole_grid_counter_values(requested_months, grid)
+    single_strip = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=512))
+
+    monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 2)
+    multiple_strips = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=4))
+
+    assert multiple_strips == single_strip == expected
+
+
+def test_counter_resumes_after_completed_strip(grid, monkeypatch):
+    requested_months = _write_strip_counter_scenario(grid)
+    monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 2)
+    uninterrupted = _counter_values(
+        counter.compute_counter(requested_months, grid, strip_rows=4, resume=False)
+    )
+
+    write_checkpoint = counter._write_checkpoint
+
+    def interrupt_before_second_checkpoint(path, **checkpoint):
+        if checkpoint["next_strip"] == 2:
+            raise RuntimeError("simulated interruption")
+        write_checkpoint(path, **checkpoint)
+
+    monkeypatch.setattr(counter, "_write_checkpoint", interrupt_before_second_checkpoint)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        counter.compute_counter(requested_months, grid, strip_rows=4, resume=False)
+
+    checkpoint_path = config.TIMELAPSE_ROOT / "counter.partial.json"
+    with checkpoint_path.open(encoding="utf-8") as source:
+        checkpoint = json.load(source)
+    expected_counts = dict.fromkeys(requested_months, 0)
+    expected_counts["2020-07"] = 2
+    expected_counts["2020-08"] = 3
+    assert checkpoint["next_strip"] == 1
+    assert checkpoint["counts"] == expected_counts
+
+    monkeypatch.setattr(counter, "_write_checkpoint", write_checkpoint)
+    resumed = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=4))
+
+    assert resumed == uninterrupted
+    assert not checkpoint_path.exists()
+
+
+def test_counter_land_mask_restricts_tally(grid):
+    requested_months = _write_strip_counter_scenario(grid)
+    unmasked = _counter_values(counter.compute_counter(requested_months, grid, strip_rows=512))
+
+    all_land = np.ones((grid.height, grid.width), dtype=bool)
+    all_land_values = _counter_values(
+        counter.compute_counter(requested_months, grid, strip_rows=512, land_mask=all_land)
+    )
+    assert all_land_values == unmasked
+
+    partial_land = all_land.copy()
+    partial_land[0, 0] = False
+    partial_land[3, 1] = False
+    partial_land_values = _counter_values(
+        counter.compute_counter(requested_months, grid, strip_rows=512, land_mask=partial_land)
+    )
+
+    assert partial_land_values["2020-07"] < unmasked["2020-07"]
+    assert partial_land_values["2020-08"] < unmasked["2020-08"]
 
 
 def test_counter_requires_all_calendar_month_baselines(grid):

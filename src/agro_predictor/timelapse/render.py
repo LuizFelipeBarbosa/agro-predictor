@@ -34,12 +34,18 @@ class FillState:
 
     _NEVER_OBSERVED = np.iinfo(np.uint16).max
 
-    def __init__(self, grid: GridSpec, max_age_months: int = 12):
+    def __init__(
+        self,
+        grid: GridSpec,
+        max_age_months: int = 12,
+        shape: tuple[int, int] | None = None,
+    ):
         if not 0 <= max_age_months < self._NEVER_OBSERVED - 1:
             raise ValueError("max_age_months must be between 0 and 65533")
         self.grid = grid
         self.max_age_months = max_age_months
-        shape = (grid.height, grid.width)
+        if shape is None:
+            shape = (grid.height, grid.width)
         self._filled = np.full(shape, grid.nodata, dtype=np.int16)
         self._age = np.full(shape, self._NEVER_OBSERVED, dtype=np.uint16)
 
