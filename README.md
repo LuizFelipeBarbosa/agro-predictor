@@ -1,7 +1,8 @@
 # agro-predictor
 
-Agricultural land-use classification for Brazilian states — primarily
-**Mato Grosso do Sul (MS)** — from satellite image time series served by the
+Agricultural land-use classification for all 27 Brazilian states, with
+state-level runs and national mosaics, from satellite image time series served
+by the
 [Brasil Data Cube](https://data.inpe.br/bdc) (BDC / INPE), using the
 [sits](https://github.com/e-sensing/sits) methodology through its official
 Python API, [pysits](https://github.com/e-sensing/pysits).
@@ -37,8 +38,9 @@ BDC STAC ──► data cube ──► random forest ──► per-pixel probs �
    composite), the cube and training series must share the same 23-step
    crop-year timeline. If the crop year is still in progress and the last
    composites aren't published yet, every training series is trimmed to match
-   (down to a minimum of 18 steps); the window start must stay on the Sep 14
-   composite so the calendars align.
+   (down to a minimum of 18 steps); the window start must stay on the day-257
+   composite, Sep 13 after a leap year or Sep 14 otherwise, so the calendars
+   align.
 3. **Classify** — `sits_classify` produces a per-class probability cube.
 4. **Smooth** — `sits_smooth` applies Bayesian smoothing, using each pixel's
    neighborhood to remove salt-and-pepper noise.
@@ -56,7 +58,7 @@ quickest to most accurate:
 1. **Canned samples** (default) — the public `samples_matogrosso_mod13q1` set
    from the `sitsdata` R package: ~1.8k points, 7 classes (Cerrado, Forest,
    Pasture, and four soy rotations), collected 2006–2016 in Mato Grosso, the
-   neighbor state. Good for a working baseline; see
+   source state. Good for a working baseline outside its source region; see
    [Known limitations](#known-limitations).
 2. **User labels** (`data/labels/labels.csv`) — hand-curated ground-truth
    points you add via the `labels` commands. When present they are merged
@@ -77,14 +79,15 @@ quickest to most accurate:
      no single region dominates (classes too concentrated to satisfy it fall
      back with a warning);
    - mosaic/ambiguous MapBiomas classes are excluded on purpose, and classes
-     with fewer than 30 usable points are dropped.
+     with fewer than 80 usable points or samples from fewer than 3 windows are
+     dropped.
 
    The resulting CSV (longitude, latitude, dates, label) is automatically
    split into spatially disjoint train/holdout sets, and `run --samples-csv
    <train.csv>` then extracts each point's actual MODIS series from the run's
    cube and trains **only** on those (replacing sources 1–2). Extraction is
-   the expensive, network-bound step, so results are cached as `.rds` files
-   next to the CSV.
+   the expensive, network-bound step, so results are cached as band-qualified
+   `.rds` files next to the CSV.
 
 ### Validation: model accuracy vs map accuracy
 
@@ -108,21 +111,53 @@ Two different questions, two different tools:
 | Module (`src/agro_predictor/`) | Role |
 |---|---|
 | `__main__.py` | CLI; imports pysits lazily so `check` and pure-Python commands work before R is installed |
-| `config.py` | Run presets (`smoke`, `full_state`), crop-year window, class registry with display names/colors |
+| `config.py` | Run presets (`smoke`, `full_state`), crop-year window, recipes, all 27 UFs, and the `CLASSES` view over the catalog |
+| `class_catalog.py` / `class_catalog.json` | Ordered class registry with names, groups, aliases, display names, and colors; catalog order pins national class codes, so the registry is append-only |
 | `pipeline.py` | The sits workflow: cube → train → classify → smooth → label; review CSV export; cross-validation |
+| `runs.py` | R-free run discovery and manifests through `write_run_manifest` / `load_manifest` |
+| `experiment.py` | Band-aware sample cache paths and validation variant names; rejects unsafe rebalancing in k-fold validation |
 | `samples.py` | Loads the canned `sitsdata` samples; merges sample sets |
 | `labels.py` | The user label table: validation, dedupe, merging, spatial train/holdout split, extraction cache keys |
 | `mapbiomas.py` | Era-calibrated sample generation from MapBiomas COGs |
+| `postprocess.py` | Class priors and MapBiomas footprint constraints through `apply_class_prior`, `constrain_to_footprint`, and `constrain_footprints` |
+| `geo.py` | Shared MODIS pixel-area, spatial-grid, and raster-sampling helpers |
+| `benchmarks.py` | Named SIGA-MS comparisons and IBGE areas for every UF and Brazil |
+| `cache.py` | Date-window purging for cached raw MODIS tiles |
 | `prefetch.py` | Resumable parallel download of BDC COGs into the local cache, with integrity verification |
 | `roi.py` | State boundaries from the IBGE malhas API, cached as GeoJSON in `data/roi/` |
 | `areas.py` | Mosaic/clip classified tiles, per-class km² and %, preview PNG, benchmark comparison |
 | `validation.py` | R-free map validation: raster point sampling, confusion matrix, accuracy metrics |
+| `labeler/` + `web/` | FastAPI and SQLite active-learning labeler with a React/MapLibre SPA |
+| `timelapse/` | Monthly EVI composites on a national grid, detector v1/v2 loss counter, backfill, frame rendering, and video assembly |
 | `checkup.py` | The `check` command's dependency-ordered health checks |
 
 pysits bridges Python to the R sits package via rpy2, which is why R is a
 hard dependency — everything raster/tabular around the core workflow
 (`areas.py`, `validation.py`, `mapbiomas.py`, `prefetch.py`) is pure Python
 (rasterio/geopandas/pandas).
+
+## Recipes
+
+`config.RECIPES` keeps model and postprocessing settings reproducible:
+
+| Recipe | Bands | Trees | Smoothing: window / neighbor fraction / strength | Footprint constraints | Legend |
+|---|---|---:|---|---|---|
+| `v1` | NDVI, EVI | 100 | sits defaults: 9 / 0.5 / 20 | Urban | `mb-c10-v2` |
+| `v3` | NDVI, EVI, NIR, MIR | 200 | 5 / 0.5 / 10 | Urban, Sugarcane, Coffee, Rice | `mb-c10-v3` |
+
+The 2002–2025 historical national runs used `v1`; its unset smoothing fields
+delegate to the sits defaults shown above. `scripts/recipe_v3.env` selects
+`v3` and supplies the sample quotas and run suffix used by
+`scripts/run_year.sh` and `scripts/run_all_years.sh` for the current re-sweep.
+
+## Legend mb-c10-v3
+
+The Collection 10 training map is deliberately narrower than the shared class
+catalog. MapBiomas code 62, Cotton, is omitted because it marks only sparse
+standalone cotton; soybean followed by second-crop cotton is covered by code 39,
+Soybean. Code 12 maps to a distinct Grassland class. Codes 5 and 6, mangrove
+and floodable forest, both map to Forest. Cotton remains in
+`class_catalog.json` for older legends and human labeling.
 
 ## Prerequisites
 
@@ -167,15 +202,20 @@ uv run agro-predictor areas --dir output/ms-2025-2026 --state MS --compare siga-
 
 | Command | What it does |
 |---|---|
+| global `-v` / `--verbose` | Enable debug logging when placed before the command |
 | `check` | Verify the R/sits/pysits/BDC setup (must be 5/5 PASS) |
+| `timelapse …` | Build monthly national EVI composites, counters, frames, and videos (see below) |
 | `run` | Run the classification pipeline (see options below) |
 | `prefetch` | Download a run's BDC imagery into the local cache |
+| `cache purge` | Purge cached raw MODIS tiles in an inclusive date window |
 | `make-samples` | Build era-calibrated training points from MapBiomas, auto-split train/holdout |
 | `split-samples <csv>` | Spatially disjoint train/holdout split of any sits-schema CSV |
 | `validate` | 5-fold cross-validation of the model (confusion matrix, kappa) |
 | `validate-map` | Validate a classified run against reference points |
-| `areas` | Per-class km²/% for a run, preview PNG, optional benchmark comparison |
+| `areas` | Per-class km², `pct`, and `pct_state` for a run, preview PNG, optional benchmark comparison |
+| `constrain-urban` | Reclassify Urban pixels outside the buffered MapBiomas built-up footprint |
 | `labels …` | Manage the ground-truth label table (see below) |
+| `labeler …` | Manage and serve the active-learning web labeler (see below) |
 | `fetch-roi` | Download and cache a state boundary (IBGE) |
 | `samples-info` | Describe the canned training sample set |
 
@@ -184,26 +224,86 @@ uv run agro-predictor areas --dir output/ms-2025-2026 --state MS --compare siga-
 - `--preset smoke|full` (default `smoke`) — smoke always uses the Dourados
   bbox; `full` classifies the whole state given by `--state` (default `MS`)
   and names the run `<uf>-<startyear>-<endyear>` under `output/`.
-- `--start/--end` — crop-year window (default `2023-09-14`..`2024-08-31`).
-  Keep `--start` on a Sep 14 composite: that yields exactly 23 MOD13Q1
-  instances and keeps the training calendar aligned.
+- `--start/--end`: crop-year window (default
+  `2023-09-14`..`2024-08-31`). Keep `--start` on the day-257 composite,
+  Sep 13 after a leap year or Sep 14 otherwise, to get the aligned 23 steps.
+- `--recipe {v1,v3}`: apply one of the versioned settings bundles in
+  `config.RECIPES`; explicit model or smoothing flags override the recipe.
 - `--samples-csv <train.csv>` — train only on era samples extracted at these
   points (from `make-samples`).
+- `--human-labels-csv <csv>`: merge a frozen labeler export into the base
+  `--samples-csv`; the base CSV is required.
 - `--no-labels` — ignore `labels.csv`, train on canned samples only.
 - `--local-data` — classify from the prefetched cache instead of streaming;
   errors out with the exact `prefetch` command if files are missing.
 - `--name`, `--memsize` (GB), `--multicores` — run-name and hardware
   overrides (full-state default: 12 GB, 6 cores).
+- `--smooth-window-size`, `--smooth-neigh-fraction`, and
+  `--smooth-smoothness`: override Bayesian smoothing parameters;
+  `--smooth-per-tile` gives every tile an independent chunk plan.
+- `--prior-tau`: weight class probabilities by the MapBiomas state prior;
+  `--footprint-classes` selects a comma-separated subset of Urban, Sugarcane,
+  Coffee, and Rice for MapBiomas footprint constraints.
 
-`validate` accepts `--samples-csv` to cross-validate the cached era samples
-(requires the `.rds` extraction cache a prior `run --samples-csv` created),
-`--no-labels`, and `--multicores`; the summary is saved under
+`validate` accepts `--recipe {v1,v3}`, `--prior-tau`,
+`--footprint-classes`, and `--human-labels-csv` for configuration parity with
+`run`, as well as `--samples-csv`, `--no-labels`, and `--multicores`.
+`--holdout-csv` selects independent-holdout mode; `--local-data` can extract
+missing train and holdout caches. K-fold validation requires the band-aware
+`.rds` cache created by a prior `run`. Validation scores the random forest and
+does not run smoothing or raster postprocessing. Summaries are saved under
 `output/validation/`.
+
+`make-samples` accepts `--out` for the destination CSV, `--no-cache` to read
+the MapBiomas rasters again, and repeatable
+`--extra-bbox LON_MIN,LAT_MIN,LON_MAX,LAT_MAX,WINDOWS` regions. Its class
+floor is 80 usable points from at least 3 sampling windows.
+
+`validate-map` treats a points file named `mapstrat_*.csv` as
+map-stratified. When `areas.csv` is present, `accuracy.json` includes Olofsson
+post-stratified accuracy and area estimates with standard errors and 95%
+confidence-interval half-widths.
+
+`constrain-urban` requires `--dir`; `--max-distance-m` overrides its 2,000 m
+buffer. Re-run `areas` and `validate-map` afterward to refresh derived files.
+
+`cache purge` requires inclusive `--start` and `--end` dates. `--cache-dir`
+overrides `data/cache/mod13q1/`, `--keep-tiles` preserves comma-separated tile
+IDs, and `--dry-run` reports what would be deleted.
 
 `split-samples` accepts `--holdout-fraction` (0.2), `--cell-deg` (0.5) and
 `--seed` (42): points are grouped into grid cells and whole cells are assigned
 to the holdout, so train and holdout are spatially disjoint. A class that is
 irreducibly co-located falls back to a point-level split with a loud warning.
+
+`labeler` subcommands:
+
+| Subcommand | What it does |
+|---|---|
+| `labeler runs` | List completed runs and their manifests |
+| `labeler build-candidates` | Persist a review queue for `--run` using `uncertainty`, `stratified`, `high_confidence`, or `mixed` selection |
+| `labeler serve` | Serve the local FastAPI application |
+| `labeler export` | Freeze approved annotations for `--run` into train and holdout CSVs |
+| `labeler compare` | Compare validation metrics for the runs supplied to `--runs` against `--points` |
+
+`timelapse` subcommands:
+
+| Subcommand | What it does |
+|---|---|
+| `timelapse backfill` | Fetch, composite, verify, and optionally render the required `--from` / `--to` month range |
+| `timelapse baseline` | Build calendar-month EVI baselines |
+| `timelapse fetch` | Fetch one raw source `--month` |
+| `timelapse composite` | Fetch and build one verified monthly composite |
+| `timelapse counter` | Replay the cumulative vegetation-loss counter |
+| `timelapse render` | Render national, UF, or all frames for a month range |
+| `timelapse video` | Assemble existing frames into an H.264 video |
+| `timelapse status` | Show manifest state over an optional month range |
+| `timelapse verify` | Verify a month range and reset bad composites |
+
+`timelapse counter` accepts paired `--from` / `--to` bounds,
+`--detector {v1,v2}`, and a `--params` JSON object that overrides detector
+fields. `--window UF` limits replay to one state's cached grid window;
+`--no-mask` disables the default Brazil land mask.
 
 ## Ground truth labels
 
@@ -221,7 +321,7 @@ The git-tracked table is `data/labels/labels.csv`:
 Omitted dates default to the crop-year window. Labels may use the built-in
 classes or add new ones such as `Sugarcane`; new classes appear in the map
 legend and receive automatic preview colors (the full registry with display
-names and colors is `config.CLASSES`).
+names and colors is `class_catalog.json`, exposed through `config.CLASSES`).
 
 ```sh
 uv run agro-predictor labels add --lon -55.3 --lat -21.5 --label Sugarcane
@@ -244,6 +344,28 @@ uv run agro-predictor labels review --run smoke   # rebuild review.csv for a pas
   re-extraction is automatic. Similarly, editing an era-sample CSV
   invalidates its `.rds` caches and the next `run`/`validate` re-extracts.
 
+## Web labeler
+
+`uv sync` installs both default dependency groups, including the FastAPI,
+SQLAlchemy, and Uvicorn labeler stack. The SQLite database defaults to
+`data/labeler/labeler.sqlite`; the React/MapLibre application lives in `web/`
+and `labeler serve` serves `web/dist/` when it has been built.
+
+```sh
+uv run agro-predictor labeler runs
+uv run agro-predictor labeler build-candidates --run ms-2025-2026-v3
+uv run agro-predictor labeler serve
+uv run agro-predictor labeler export --run ms-2025-2026-v3
+```
+
+The SPA starts candidate builds through
+`POST /api/runs/{run}/candidates/build` and polls the job endpoint at
+`GET /api/runs/{run}/candidates/build/{job_id}`. Export freezes eligible
+confirm/correct annotations into `data/labels/web_<run>_train.csv` and
+`data/labels/web_<run>_holdout.csv`. Pass the train file as
+`--human-labels-csv` alongside the MapBiomas base `--samples-csv` to `run` or
+`validate`; the spatially frozen holdout remains separate.
+
 ## Outputs
 
 Each run writes to `output/<run-name>/`:
@@ -256,7 +378,7 @@ Each run writes to `output/<run-name>/`:
 | `*_class_mosaic.tif` / `*_clipped.tif` | merged (and boundary-clipped) final map for multi-tile runs |
 | `classified_preview.png` | rendered map with legend and per-class percentages |
 | `run_labels.json` | map legend + run window; needed by `labels review`, `areas`, `validate-map` |
-| `areas.csv` / `areas.json` | per-class pixels, km², percentages |
+| `areas.csv` / `areas.json` | per-class pixels, km², `pct`, and `pct_state` percentages |
 | `training_labels.csv` | labels table at training start |
 | `review.csv` | predicted vs. user label at each labeled point |
 | `validation/` | `validate-map` artifacts: sampled points, confusion matrix, `accuracy.json` |
@@ -272,9 +394,56 @@ against a published land-use table (currently `siga-ms-2023-24` and
 (e.g. all soy rotations → "soybean"; Cerrado/Forest/Wetland/Grassland →
 "native").
 
+Area reporting is national in scope: `benchmarks/ibge_state_areas_km2.json`
+covers all 27 UFs. In `areas.csv` and `areas.json`, `pct` is a class's share
+of classified pixels, while `pct_state` is its share of the UF's official IBGE
+area.
+
 ```sh
 uv run agro-predictor areas --dir output/ms-2025-2026 --state MS --compare siga-ms-2024-25
 ```
+
+## Benchmarks and the scorecard
+
+The machine-readable files in `benchmarks/*.json` are the source of truth for
+IBGE state areas and the CONAB, MapBiomas, and PRODES reference series. Each
+reference file records sources, retrieval date, units, notes, and its series;
+`benchmarks/scorecard_gates.json` contains the release thresholds.
+
+```sh
+uv run python scripts/score_ground_truth.py --gate benchmarks/scorecard_gates.json
+```
+
+The scorecard compares national historical areas, loss-counter totals and
+timing, and available map holdouts against those references, then exits
+nonzero when a configured gate fails. `scripts/make_map_holdout.py` draws a
+reference sample stratified by mapped class, labels it from MapBiomas, excludes
+training neighborhoods, and writes the `mapstrat_*.csv` input recognized by
+`validate-map`.
+
+## Loss counter
+
+The timelapse workflow builds quality-masked monthly maximum-EVI composites on
+a fixed 250 m Brazil Albers grid. `timelapse baseline` computes calendar-month
+mean, observation-count, MAD, and p75 baselines from 2000–2004. By default,
+`timelapse counter` tallies only pixels inside the union of all 27 state
+boundaries; `--no-mask` is the explicit unmasked diagnostic mode.
+
+Detector v1 marks loss after an absolute EVI decline of 1,500 persists for 6
+consecutive gap-filled months. Detector v2 defaults to the mean baseline, the
+larger of a 1,500 absolute threshold or 3 MAD, an EVI fraction below 0.65 of
+baseline, and 6 of 6 observed months. Its `--params` JSON can change
+`baseline_stat`, `threshold_abs`, `mad_k`, `fraction`, `persistence_m`,
+`persistence_n`, `demean_block_px`, `recovery_months`, `recovery_m`, and
+`recovery_green_fraction`. Use `--window UF` for a state-only replay while
+tuning.
+
+Every replay writes cumulative `counter.json` and
+`counter_attribution.json`, which attributes confirmed pixels to the month of
+first surviving decline and aggregates km² by month, calendar year, and
+PRODES year. `scripts/sweep_counter_params.py` runs a supplied detector grid
+over the required `--ufs`, `--from`, `--to`, and `--out` settings and scores
+each state-level result against PRODES.
 
 ## Local data cache (flaky networks)
 
@@ -295,18 +464,44 @@ streaming path is also hardened: GDAL HTTP retry/timeout defaults are set so
 a dropped connection retries instead of stalling the classification (any
 `GDAL_HTTP_*` variables you set yourself win).
 
+## Development
+
+The local checks mirror `.github/workflows/ci.yml`:
+
+```sh
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+```
+
+CI syncs the frozen environment, runs both Ruff checks, runs pytest without
+`repo_data` or `network` tests, and reports mypy informationally with
+`continue-on-error` while its baseline is reduced. Pytest registers `slow`,
+`subprocess`, `repo_data`, and `network`; the project configuration excludes
+`network` by default.
+
 ## Known limitations
 
-- **Sample transfer** (canned samples): collected in Mato Grosso, the
-  neighbor state, in 2006–2016. Without local labels or era samples, land
+- **Sample transfer** (canned samples): collected in Mato Grosso in
+  2006–2016. Outside that source region, land
   cover absent from that set — Pantanal wetlands, open water, sugarcane,
   planted forest — is forced into the nearest available class, and Terra's
   orbital drift shifts recent-year signatures. Prefer `make-samples` +
   `--samples-csv` for recent crop years; treat canned-sample maps as a
   pipeline baseline, not a publishable product.
-- **Weak reference labels**: MapBiomas-derived points are model output, not
-  field truth; `validate-map` accuracy against them is an upper-bound-style
-  consistency check, honest only when the holdout was excluded from training.
+- **Loss timing**: current Brazil-masked scorecards have annual correlation
+  around `r = -0.6` versus PRODES, with observed values from about -0.56 to
+  -0.66. Annual attribution is under revision through detector v2 and its
+  parameter sweep.
+- **Ground Truth levels**: the working bias ranges are about 1.2 to 1.4x for
+  soybean and 2 to 3x for sugarcane; current national scorecard means are
+  about 1.42x and 2.44x. These remain open until the recipe v3 re-sweep and
+  scorecard refresh complete.
+- **Weak reference labels**: MapBiomas-derived holdouts are self-referential
+  weak labels, not independent field validation. `validate-map` measures map
+  consistency with MapBiomas and is credible only when those points were
+  excluded from training.
 - Single crop year per run (change dates via `--start/--end`).
 
 ## Troubleshooting
@@ -322,10 +517,10 @@ a dropped connection retries instead of stalling the classification (any
 - **pandas 3 incompatibility** — pysits 1.5.4 imports `pandas._typing.Self`,
   removed in pandas 3; this project pins `pandas<3` (already handled in
   pyproject.toml).
-- **Timeline mismatch error** — the cube window must contain exactly 23
-  MOD13Q1 composites; shift `--start` to the first composite on/after Sep 1
-  (e.g. `2023-09-14`). A Sep 1 start pulls in the overlapping Aug 29
-  composite and yields 24.
+- **Timeline mismatch error**: the cube window must contain exactly 23
+  MOD13Q1 composites; use the day-257 composite, Sep 13 after a leap year or
+  Sep 14 otherwise (for example, `2023-09-14`). A Sep 1 start pulls in the
+  overlapping Aug 29 composite and yields 24.
 - **Crash mid-classification** — `--memsize` larger than available RAM kills
   the R session with an opaque rpy2 error; lower it.
 - **Classification stalls forever** — usually COG streaming on a flaky
