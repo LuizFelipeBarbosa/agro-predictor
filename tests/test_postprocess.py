@@ -27,6 +27,8 @@ def _write_builtup_raster(
     *,
     radius_px: int,
     builtup_cells: tuple[tuple[int, int], ...] = (),
+    code: int = postprocess.BUILTUP_CODE,
+    cell_codes: tuple[int, ...] | None = None,
 ) -> Path:
     height, width = shape
     padded_transform = TRANSFORM * rasterio.Affine.translation(-radius_px, -radius_px)
@@ -53,7 +55,9 @@ def _write_builtup_raster(
         height=native_height,
     )
     data = np.zeros((native_height, native_width), dtype=np.uint8)
-    for tile_row, tile_column in builtup_cells:
+    if cell_codes is None:
+        cell_codes = (code,) * len(builtup_cells)
+    for (tile_row, tile_column), cell_code in zip(builtup_cells, cell_codes, strict=True):
         x, y = TRANSFORM * (tile_column + 0.15, tile_row + 0.15)
         longitude, latitude = transform(
             RASTER_CRS,
@@ -66,7 +70,7 @@ def _write_builtup_raster(
             longitude[0],
             latitude[0],
         )
-        data[native_row, native_column] = postprocess.BUILTUP_CODE
+        data[native_row, native_column] = cell_code
 
     with rasterio.open(
         path,
@@ -363,3 +367,180 @@ def test_load_end_year_reads_full_manifest_and_handles_legacy_or_missing_dirs(
     assert postprocess._load_end_year(full_run) == 2002
     assert postprocess._load_end_year(short_run) is None
     assert postprocess._load_end_year(tmp_path / "missing") is None
+
+
+def test_sugarcane_footprint_keeps_near_pixels_and_reclassifies_far_pixels(
+    make_run_dir,
+    tmp_path,
+):
+    labels = ("Cerrado", "Forest", "Sugarcane")
+    class_data = np.ones((4, 4), dtype=np.uint8)
+    class_data[0, 0] = 3
+    class_data[3, 3] = 3
+    run_dir = make_run_dir(
+        labels=labels,
+        class_data=class_data,
+        probability_data=_probabilities(class_data.shape, runner_up_code=1),
+    )
+    footprint = _write_builtup_raster(
+        tmp_path / "sugarcane-footprint.tif",
+        class_data.shape,
+        radius_px=1,
+        builtup_cells=((0, 0),),
+        code=20,
+    )
+
+    stats = postprocess.constrain_to_footprint(
+        run_dir,
+        class_name="Sugarcane",
+        mapbiomas_codes={20},
+        max_distance_m=MAX_DISTANCE_M,
+        builtup_raster=footprint,
+    )
+
+    assert stats == {
+        "urban_code": 3,
+        "max_distance_m": MAX_DISTANCE_M,
+        "reclassified_pixels": 1,
+        "kept_pixels": 1,
+        "unresolved_pixels": 0,
+        "per_target_class": {"Cerrado": 1},
+        "tiles": [{"tile": _class_path(run_dir).name, "reclassified": 1}],
+        "class_name": "Sugarcane",
+        "mapbiomas_codes": [20],
+    }
+    assert list(stats)[-2:] == ["class_name", "mapbiomas_codes"]
+    assert json.loads((run_dir / "sugarcane_constraint.json").read_text()) == stats
+    with rasterio.open(_class_path(run_dir)) as source:
+        result = source.read(1)
+    assert result[0, 0] == 3
+    assert result[3, 3] == 1
+    np.testing.assert_array_equal(result[class_data != 3], class_data[class_data != 3])
+
+
+def test_multiple_mapbiomas_codes_protect_pixels_near_either_footprint(
+    make_run_dir,
+    tmp_path,
+):
+    class_data = np.ones((4, 4), dtype=np.uint8)
+    class_data[0, 0] = 3
+    class_data[0, 3] = 3
+    class_data[3, 3] = 3
+    run_dir = make_run_dir(
+        labels=("Cerrado", "Forest", "Sugarcane"),
+        class_data=class_data,
+        probability_data=_probabilities(class_data.shape),
+    )
+    footprint = _write_builtup_raster(
+        tmp_path / "multi-code-footprint.tif",
+        class_data.shape,
+        radius_px=1,
+        builtup_cells=((0, 0), (3, 3)),
+        cell_codes=(20, 21),
+    )
+
+    stats = postprocess.constrain_to_footprint(
+        run_dir,
+        class_name="Sugarcane",
+        mapbiomas_codes={21, 20},
+        max_distance_m=MAX_DISTANCE_M,
+        builtup_raster=footprint,
+    )
+
+    assert stats["kept_pixels"] == 2
+    assert stats["reclassified_pixels"] == 1
+    assert stats["mapbiomas_codes"] == [20, 21]
+    with rasterio.open(_class_path(run_dir)) as source:
+        result = source.read(1)
+    assert result[0, 0] == 3
+    assert result[3, 3] == 3
+    assert result[0, 3] == 1
+
+
+def test_missing_footprint_class_is_noop_and_writes_generic_stats(make_run_dir):
+    run_dir = make_run_dir(labels=("Cerrado", "Forest", "Pasture"))
+    class_path = _class_path(run_dir)
+    original_bytes = class_path.read_bytes()
+
+    stats = postprocess.constrain_to_footprint(
+        run_dir,
+        class_name="Sugarcane",
+        mapbiomas_codes={21, 20},
+        max_distance_m=5000.0,
+        builtup_raster=run_dir / "does-not-exist.tif",
+    )
+
+    assert stats == {
+        "urban_code": None,
+        "max_distance_m": 5000.0,
+        "reclassified_pixels": 0,
+        "kept_pixels": 0,
+        "unresolved_pixels": 0,
+        "per_target_class": {},
+        "tiles": [],
+        "class_name": "Sugarcane",
+        "mapbiomas_codes": [20, 21],
+    }
+    assert class_path.read_bytes() == original_bytes
+    assert json.loads((run_dir / "sugarcane_constraint.json").read_text()) == stats
+
+
+def test_constrain_footprints_matches_direct_calls_and_applies_overrides(
+    make_run_dir,
+    monkeypatch,
+    tmp_path,
+):
+    labels = ("Cerrado", "Urban", "Sugarcane")
+    class_data = np.ones((4, 4), dtype=np.uint8)
+    class_data[0, 0] = 2
+    class_data[3, 3] = 3
+    probability_data = _probabilities(class_data.shape)
+    batch_run = make_run_dir(
+        name="batch",
+        labels=labels,
+        class_data=class_data,
+        probability_data=probability_data,
+    )
+    direct_run = make_run_dir(
+        name="direct",
+        labels=labels,
+        class_data=class_data,
+        probability_data=probability_data,
+    )
+    footprint = _write_builtup_raster(
+        tmp_path / "batch-footprint.tif",
+        class_data.shape,
+        radius_px=9,
+        builtup_cells=((0, 0), (3, 3)),
+        cell_codes=(postprocess.BUILTUP_CODE, 20),
+    )
+    monkeypatch.setattr(mapbiomas, "MAPBIOMAS_URL", str(footprint))
+    overrides = {"Sugarcane": ({20, 21}, 999.0)}
+
+    direct_results = {}
+    for class_name in postprocess.FOOTPRINT_DEFAULTS:
+        codes, max_distance_m = overrides.get(
+            class_name,
+            postprocess.FOOTPRINT_DEFAULTS[class_name],
+        )
+        direct_results[class_name] = postprocess.constrain_to_footprint(
+            direct_run,
+            class_name=class_name,
+            mapbiomas_codes=codes,
+            max_distance_m=max_distance_m,
+            builtup_raster=footprint,
+        )
+
+    results = postprocess.constrain_footprints(batch_run, overrides=overrides)
+
+    assert tuple(results) == ("Urban", "Sugarcane", "Coffee", "Rice")
+    assert results == direct_results
+    assert results["Sugarcane"]["mapbiomas_codes"] == [20, 21]
+    assert results["Sugarcane"]["max_distance_m"] == 999.0
+    for class_name in ("Urban", "Coffee", "Rice"):
+        codes, max_distance_m = postprocess.FOOTPRINT_DEFAULTS[class_name]
+        assert results[class_name]["mapbiomas_codes"] == sorted(codes)
+        assert results[class_name]["max_distance_m"] == max_distance_m
+    for class_name, stats in results.items():
+        stats_path = batch_run / f"{class_name.lower()}_constraint.json"
+        assert json.loads(stats_path.read_text()) == stats

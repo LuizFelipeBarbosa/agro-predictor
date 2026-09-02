@@ -3,6 +3,7 @@
 import json
 import math
 import os
+from collections.abc import Iterable
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -16,6 +17,12 @@ from agro_predictor import config, geo, runs
 
 DEFAULT_MAX_DISTANCE_M = 2000.0
 BUILTUP_CODE = 24
+FOOTPRINT_DEFAULTS: dict[str, tuple[frozenset[int], float]] = {
+    "Urban": (frozenset({24}), 2000.0),
+    "Sugarcane": (frozenset({20}), 5000.0),
+    "Coffee": (frozenset({46}), 3000.0),
+    "Rice": (frozenset({40}), 3000.0),
+}
 
 
 def default_footprint_year() -> int:
@@ -33,8 +40,38 @@ def constrain_urban(
     footprint_year: int | None = None,
 ) -> dict:
     """Reclassify Urban pixels far from the MapBiomas built-up footprint."""
+    stats = constrain_to_footprint(
+        run_dir,
+        class_name="Urban",
+        mapbiomas_codes=frozenset({BUILTUP_CODE}),
+        max_distance_m=max_distance_m,
+        builtup_raster=builtup_raster,
+        footprint_year=footprint_year,
+        stats_name="urban_constraint.json",
+    )
+    stats.pop("class_name")
+    stats.pop("mapbiomas_codes")
+    _write_stats(Path(run_dir), stats, "urban_constraint.json")
+    return stats
+
+
+def constrain_to_footprint(
+    run_dir: Path,
+    *,
+    class_name: str,
+    mapbiomas_codes: Iterable[int],
+    max_distance_m: float,
+    builtup_raster: str | Path | None = None,
+    footprint_year: int | None = None,
+    stats_name: str | None = None,
+) -> dict:
+    """Constrain a predicted class to its MapBiomas footprint and distance buffer."""
     run_dir = Path(run_dir)
     stats = _empty_stats(max_distance_m)
+    footprint_codes = frozenset(int(code) for code in mapbiomas_codes)
+    stats["class_name"] = class_name
+    stats["mapbiomas_codes"] = sorted(footprint_codes)
+    output_name = stats_name or f"{class_name.lower()}_constraint.json"
     class_tiles = sorted(
         path
         for path in run_dir.glob("TERRA_MODIS_*_class_*.tif")
@@ -42,16 +79,16 @@ def constrain_urban(
     )
     labels = _load_labels(run_dir)
     legend = runs.legend_entries(labels)
-    urban_code = next((entry.code for entry in legend if entry.name == "Urban"), None)
-    if urban_code is None or not class_tiles:
-        _write_stats(run_dir, stats)
+    target_code = next((entry.code for entry in legend if entry.name == class_name), None)
+    if target_code is None or not class_tiles:
+        _write_stats(run_dir, stats, output_name)
         return stats
 
     radius_px = round(float(max_distance_m) / geo.MODIS_PIXEL_SIZE_M)
     if radius_px < 0:
         raise ValueError("max_distance_m must be non-negative")
 
-    stats["urban_code"] = int(urban_code)
+    stats["urban_code"] = int(target_code)
     names_by_code = {entry.code: entry.name for entry in legend}
 
     with ExitStack() as stack:
@@ -59,7 +96,8 @@ def constrain_urban(
         for class_path in class_tiles:
             builtup_source, tile_stats = _reclassify_tile(
                 class_path,
-                urban_code=urban_code,
+                target_code=target_code,
+                codes=footprint_codes,
                 class_count=len(labels),
                 names_by_code=names_by_code,
                 radius_px=radius_px,
@@ -71,9 +109,9 @@ def constrain_urban(
             stats["kept_pixels"] += tile_stats["kept_pixels"]
             stats["reclassified_pixels"] += tile_stats["reclassified_pixels"]
             stats["unresolved_pixels"] += tile_stats["unresolved_pixels"]
-            for class_name, count in tile_stats["per_target_class"].items():
-                stats["per_target_class"][class_name] = (
-                    stats["per_target_class"].get(class_name, 0) + count
+            for target_name, count in tile_stats["per_target_class"].items():
+                stats["per_target_class"][target_name] = (
+                    stats["per_target_class"].get(target_name, 0) + count
                 )
             stats["tiles"].append(
                 {
@@ -82,14 +120,40 @@ def constrain_urban(
                 }
             )
 
-    _write_stats(run_dir, stats)
+    _write_stats(run_dir, stats, output_name)
     return stats
+
+
+def constrain_footprints(
+    run_dir: Path,
+    *,
+    classes: Iterable[str] = ("Urban", "Sugarcane", "Coffee", "Rice"),
+    footprint_year: int | None = None,
+    overrides: dict[str, tuple[Iterable[int], float]] | None = None,
+) -> dict[str, dict]:
+    """Constrain several predicted classes to their configured MapBiomas footprints."""
+    resolved_overrides = overrides or {}
+    results = {}
+    for class_name in classes:
+        codes, max_distance_m = resolved_overrides.get(
+            class_name,
+            FOOTPRINT_DEFAULTS[class_name],
+        )
+        results[class_name] = constrain_to_footprint(
+            run_dir,
+            class_name=class_name,
+            mapbiomas_codes=codes,
+            max_distance_m=max_distance_m,
+            footprint_year=footprint_year,
+        )
+    return results
 
 
 def _reclassify_tile(
     class_path: Path,
     *,
-    urban_code: int,
+    target_code: int,
+    codes: frozenset[int] | set[int],
     class_count: int,
     names_by_code: dict[int, str],
     radius_px: int,
@@ -106,9 +170,9 @@ def _reclassify_tile(
         height = class_source.height
         width = class_source.width
 
-    urban_pixels = classes == urban_code
+    target_pixels = classes == target_code
     if class_nodata is not None:
-        urban_pixels &= classes != class_nodata
+        target_pixels &= classes != class_nodata
 
     tile_stats = {
         "reclassified_pixels": 0,
@@ -116,7 +180,7 @@ def _reclassify_tile(
         "unresolved_pixels": 0,
         "per_target_class": {},
     }
-    if not np.any(urban_pixels):
+    if not np.any(target_pixels):
         return builtup_source, tile_stats
 
     if builtup_source is None:
@@ -132,16 +196,17 @@ def _reclassify_tile(
         os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
         builtup_source = stack.enter_context(rasterio.open(builtup_raster))
 
-    protected = _protected_urban_mask(
+    protected = _protected_mask(
         builtup_source,
         tile_crs=tile_crs,
         tile_transform=tile_transform,
         height=height,
         width=width,
         radius_px=radius_px,
+        codes=codes,
     )
-    kept = urban_pixels & protected
-    candidates = urban_pixels & ~protected
+    kept = target_pixels & protected
+    candidates = target_pixels & ~protected
     tile_stats["kept_pixels"] = int(np.count_nonzero(kept))
 
     candidate_count = int(np.count_nonzero(candidates))
@@ -156,7 +221,7 @@ def _reclassify_tile(
     candidate_indexes, winning_codes = _runner_up_classes(
         probability_path,
         candidates,
-        urban_code=urban_code,
+        excluded_code=target_code,
         class_count=class_count,
     )
     tile_stats["reclassified_pixels"] = int(candidate_indexes.size)
@@ -186,8 +251,8 @@ def _empty_stats(max_distance_m: float) -> dict:
     }
 
 
-def _write_stats(run_dir: Path, stats: dict) -> None:
-    (run_dir / "urban_constraint.json").write_text(
+def _write_stats(run_dir: Path, stats: dict, stats_name: str) -> None:
+    (run_dir / stats_name).write_text(
         json.dumps(stats, indent=2) + "\n",
         encoding="utf-8",
     )
@@ -217,7 +282,7 @@ def _probability_path(class_path: Path) -> Path | None:
     return probabilities if probabilities.exists() else None
 
 
-def _protected_urban_mask(
+def _protected_mask(
     builtup_source,
     *,
     tile_crs,
@@ -225,6 +290,7 @@ def _protected_urban_mask(
     height: int,
     width: int,
     radius_px: int,
+    codes: frozenset[int] | set[int],
 ) -> np.ndarray:
     padded_transform = tile_transform * rasterio.Affine.translation(
         -radius_px,
@@ -255,11 +321,11 @@ def _protected_urban_mask(
         boundless=True,
         fill_value=0,
     )
-    native_builtup = (native == BUILTUP_CODE).astype(np.uint8)
-    padded_builtup = np.zeros((padded_height, padded_width), dtype=np.uint8)
+    native_footprint = np.isin(native, tuple(codes)).astype(np.uint8)
+    padded_footprint = np.zeros((padded_height, padded_width), dtype=np.uint8)
     reproject(
-        source=native_builtup,
-        destination=padded_builtup,
+        source=native_footprint,
+        destination=padded_footprint,
         src_transform=builtup_source.window_transform(native_window),
         src_crs=builtup_source.crs,
         dst_transform=padded_transform,
@@ -267,7 +333,7 @@ def _protected_urban_mask(
         resampling=Resampling.max,
     )
 
-    dilated = _dilate(padded_builtup.astype(bool), radius_px)
+    dilated = _dilate(padded_footprint.astype(bool), radius_px)
     return dilated[
         radius_px : radius_px + height,
         radius_px : radius_px + width,
@@ -291,7 +357,7 @@ def _runner_up_classes(
     probability_path: Path,
     candidates: np.ndarray,
     *,
-    urban_code: int,
+    excluded_code: int,
     class_count: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     candidate_indexes = np.flatnonzero(candidates)
@@ -314,25 +380,25 @@ def _runner_up_classes(
         else:
             invalid |= probabilities == probability_nodata
 
-    urban_index = urban_code - 1
-    nonurban_indexes = np.arange(class_count) != urban_index
-    if not np.any(nonurban_indexes):
+    excluded_index = excluded_code - 1
+    included_indexes = np.arange(class_count) != excluded_index
+    if not np.any(included_indexes):
         return np.array([], dtype=np.int64), np.array([], dtype=np.int64)
 
-    nonurban_values = probabilities[nonurban_indexes]
-    nonurban_invalid = invalid[nonurban_indexes]
-    valid_counts = np.count_nonzero(~nonurban_invalid, axis=0)
-    comparable = nonurban_values.astype(np.float64, copy=True)
-    comparable[nonurban_invalid] = -np.inf
+    included_values = probabilities[included_indexes]
+    included_invalid = invalid[included_indexes]
+    valid_counts = np.count_nonzero(~included_invalid, axis=0)
+    comparable = included_values.astype(np.float64, copy=True)
+    comparable[included_invalid] = -np.inf
     maximums = np.max(comparable, axis=0)
-    comparable[nonurban_invalid] = np.inf
+    comparable[included_invalid] = np.inf
     minimums = np.min(comparable, axis=0)
     flat = (valid_counts > 1) & (maximums == minimums)
-    resolved = ~invalid[urban_index] & (valid_counts > 0) & ~flat
+    resolved = ~invalid[excluded_index] & (valid_counts > 0) & ~flat
 
-    comparable[nonurban_invalid] = -np.inf
-    winning_nonurban_indexes = np.argmax(comparable, axis=0)
-    band_indexes = np.flatnonzero(nonurban_indexes)[winning_nonurban_indexes]
+    comparable[included_invalid] = -np.inf
+    winning_included_indexes = np.argmax(comparable, axis=0)
+    band_indexes = np.flatnonzero(included_indexes)[winning_included_indexes]
     winning_codes = band_indexes + 1
     return candidate_indexes[resolved], winning_codes[resolved]
 
