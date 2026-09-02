@@ -11,18 +11,12 @@ import pandas as pd
 import rasterio
 from rasterio.mask import mask
 
-from agro_predictor import config, roi, runs
+from agro_predictor import benchmarks, config, roi, runs
 from agro_predictor.benchmarks import (
-    BENCHMARK_CATEGORIES,
-    BENCHMARKS,
     SIGA_MS_2023_24,  # noqa: F401 - compatibility re-export
     SIGA_MS_2024_25,  # noqa: F401 - compatibility re-export
 )
-from agro_predictor.config import (
-    CLASS_NAMES,
-    IBGE_STATE_AREAS_KM2,
-    class_style,
-)
+from agro_predictor.config import CLASS_NAMES, class_style
 from agro_predictor.geo import pixel_area_km2
 
 
@@ -128,7 +122,11 @@ def clip_to_boundary(class_tif: Path, boundary, dest: Path) -> Path:
     return dest
 
 
-def class_areas(class_tif: Path, legend: list[dict]) -> pd.DataFrame:
+def class_areas(
+    class_tif: Path,
+    legend: list[dict],
+    state_km2: float | None = None,
+) -> pd.DataFrame:
     """Compute classified pixel counts, areas, and percentages."""
     with rasterio.open(class_tif) as src:
         data = src.read(1)
@@ -146,25 +144,29 @@ def class_areas(class_tif: Path, legend: list[dict]) -> pd.DataFrame:
     rows = []
     for entry in legend:
         pixels = pixels_by_code[entry["code"]]
+        km2 = pixels * area_per_pixel
         rows.append(
             {
                 "code": entry["code"],
                 "name": entry["name"],
                 "display": entry["display"],
                 "pixels": pixels,
-                "km2": pixels * area_per_pixel,
+                "km2": km2,
                 "pct": pixels / total_pixels * 100 if total_pixels else 0.0,
+                "pct_state": km2 / state_km2 * 100 if state_km2 else np.nan,
             }
         )
 
+    total_km2 = total_pixels * area_per_pixel
     rows.append(
         {
             "code": pd.NA,
             "name": pd.NA,
             "display": pd.NA,
             "pixels": total_pixels,
-            "km2": total_pixels * area_per_pixel,
+            "km2": total_km2,
             "pct": 100.0 if total_pixels else 0.0,
+            "pct_state": total_km2 / state_km2 * 100 if state_km2 else np.nan,
         }
     )
     return pd.DataFrame(rows)
@@ -172,12 +174,12 @@ def class_areas(class_tif: Path, legend: list[dict]) -> pd.DataFrame:
 
 def compare_to_benchmark(areas_df: pd.DataFrame, benchmark_key: str) -> pd.DataFrame:
     """Compare modeled class percentages with a named benchmark."""
-    benchmark = BENCHMARKS[benchmark_key]
+    benchmark = benchmarks.BENCHMARKS[benchmark_key]
     class_rows = areas_df[areas_df["code"].notna()]
     rows = []
 
-    for category, class_names in BENCHMARK_CATEGORIES.items():
-        model_pct = class_rows.loc[class_rows["name"].isin(class_names), "pct"].sum()
+    for category, class_names in benchmarks.BENCHMARK_CATEGORIES.items():
+        model_pct = class_rows.loc[class_rows["name"].isin(class_names), "pct_state"].sum()
         benchmark_pct = benchmark.get(category, np.nan)
         rows.append(
             {
@@ -185,11 +187,14 @@ def compare_to_benchmark(areas_df: pd.DataFrame, benchmark_key: str) -> pd.DataF
                 "model_pct": model_pct,
                 "benchmark_pct": benchmark_pct,
                 "delta_pp": model_pct - benchmark_pct,
+                "denominator": "state_area",
             }
         )
 
     covered_classes = {
-        class_name for class_names in BENCHMARK_CATEGORIES.values() for class_name in class_names
+        class_name
+        for class_names in benchmarks.BENCHMARK_CATEGORIES.values()
+        for class_name in class_names
     }
     for _, row in class_rows.loc[~class_rows["name"].isin(covered_classes)].iterrows():
         if isinstance(row["display"], str):
@@ -201,15 +206,16 @@ def compare_to_benchmark(areas_df: pd.DataFrame, benchmark_key: str) -> pd.DataF
         rows.append(
             {
                 "category": display,
-                "model_pct": row["pct"],
+                "model_pct": row["pct_state"],
                 "benchmark_pct": np.nan,
                 "delta_pp": np.nan,
+                "denominator": "state_area",
             }
         )
 
     return pd.DataFrame(
         rows,
-        columns=("category", "model_pct", "benchmark_pct", "delta_pp"),
+        columns=("category", "model_pct", "benchmark_pct", "delta_pp", "denominator"),
     )
 
 
@@ -305,7 +311,8 @@ def compute_run_areas(
         source_tif = clipped_tif
 
     legend = load_run_legend(run_dir)
-    areas_df = class_areas(source_tif, legend)
+    state_km2 = benchmarks.state_area_km2(normalized_state) if normalized_state else None
+    areas_df = class_areas(source_tif, legend, state_km2=state_km2)
     areas_df.to_csv(run_dir / "areas.csv", index=False)
 
     with rasterio.open(source_tif) as src:
@@ -315,7 +322,7 @@ def compute_run_areas(
         "source": str(source_tif),
         "boundary": str(boundary_path) if boundary_path is not None else None,
         "state": normalized_state,
-        "ibge_km2": IBGE_STATE_AREAS_KM2.get(normalized_state),
+        "ibge_km2": state_km2,
         "pixel_area_km2": source_pixel_area,
         "generated_on": date.today().isoformat(),  # noqa: DTZ011
         "rows": json.loads(areas_df.to_json(orient="records")),
@@ -343,12 +350,11 @@ def compute_run_areas(
         print(comparison.to_string(index=False))
 
     print(areas_df.to_string(index=False))
-    ibge_km2 = IBGE_STATE_AREAS_KM2.get(normalized_state)
-    if ibge_km2 is not None:
+    if state_km2 is not None:
         total_km2 = areas_df.iloc[-1]["km2"]
-        difference_pct = (total_km2 - ibge_km2) / ibge_km2 * 100
+        difference_pct = (total_km2 - state_km2) / state_km2 * 100
         print(
-            f"TOTAL: {total_km2:,.2f} km2 vs IBGE reference {ibge_km2:,.2f} km2 "
+            f"TOTAL: {total_km2:,.2f} km2 vs IBGE reference {state_km2:,.2f} km2 "
             f"({difference_pct:+.2f}% difference)"
         )
     return areas_df

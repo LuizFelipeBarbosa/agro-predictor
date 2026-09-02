@@ -1,5 +1,10 @@
 """Published benchmark land-use tables."""
 
+import json
+from functools import cache
+
+from agro_predictor import config
+
 SIGA_MS_2023_24 = {
     "pasture": 48.3,
     "native": 30.7,
@@ -40,3 +45,20 @@ BENCHMARK_CATEGORIES: dict[str, tuple[str, ...]] = {
     "sugarcane": ("Sugarcane",),
     "water": ("Water",),
 }
+
+
+@cache
+def _state_areas_km2() -> dict[str, float]:
+    path = config.PROJECT_ROOT / "benchmarks" / "ibge_state_areas_km2.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    return {uf.upper(): float(area) for uf, area in payload["series"].items()}
+
+
+def state_area_km2(uf: str) -> float | None:
+    """Return the IBGE state area for a UF code, or None when it is unknown."""
+    return _state_areas_km2().get(uf.upper())
+
+
+def brazil_area_km2() -> float:
+    """Return the sum of the 27 IBGE state areas."""
+    return sum(_state_areas_km2().values())

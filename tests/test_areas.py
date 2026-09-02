@@ -98,13 +98,20 @@ def test_find_or_build_mosaic_rebuilds_stale_and_reuses_fresh(tmp_path):
 
 def test_class_areas_excludes_nodata_and_totals_classified_pixels(tmp_path):
     raster = _write_raster(tmp_path / "classes.tif")
+    state_km2 = 1.0
 
-    result = areas.class_areas(raster, _legend())
+    result = areas.class_areas(raster, _legend(), state_km2=state_km2)
 
     assert result.iloc[:-1]["pixels"].tolist() == [3, 4, 5]
     assert result.iloc[:-1]["pct"].sum() == pytest.approx(100.0, abs=1e-6)
     assert result.iloc[-1]["pixels"] == 12
     assert result.iloc[-1]["km2"] == pytest.approx(12 * areas.pixel_area_km2(TRANSFORM))
+    assert result.iloc[0]["pct_state"] == pytest.approx(
+        3 * areas.pixel_area_km2(TRANSFORM) / state_km2 * 100
+    )
+    assert result.iloc[-1]["pct_state"] == pytest.approx(
+        result.iloc[-1]["km2"] / state_km2 * 100
+    )
 
 
 def test_clip_to_boundary_drops_pixels_outside_rectangle(tmp_path):
@@ -157,20 +164,59 @@ def test_load_run_legend_falls_back_to_sorted_canned_classes(tmp_path):
 def test_compare_to_benchmark_aggregates_and_keeps_uncategorized_class():
     frame = pd.DataFrame(
         [
-            {"code": 1, "name": "Soybean", "display": "Soybean", "pct": 20.0},
-            {"code": 2, "name": "Pasture", "display": "Pasture", "pct": 40.0},
-            {"code": 3, "name": "Cerrado", "display": "Cerrado", "pct": 30.0},
-            {"code": 4, "name": "Mystery", "display": "Mystery class", "pct": 10.0},
-            {"code": pd.NA, "name": pd.NA, "display": pd.NA, "pct": 100.0},
+            {
+                "code": 1,
+                "name": "Soybean",
+                "display": "Soybean",
+                "pct": 15.0,
+                "pct_state": 10.0,
+            },
+            {
+                "code": 2,
+                "name": "Soy_Corn",
+                "display": "Soybean → Corn",
+                "pct": 5.0,
+                "pct_state": 4.0,
+            },
+            {
+                "code": 3,
+                "name": "Pasture",
+                "display": "Pasture",
+                "pct": 40.0,
+                "pct_state": 20.0,
+            },
+            {
+                "code": 4,
+                "name": "Cerrado",
+                "display": "Cerrado",
+                "pct": 30.0,
+                "pct_state": 15.0,
+            },
+            {
+                "code": 5,
+                "name": "Mystery",
+                "display": "Mystery class",
+                "pct": 10.0,
+                "pct_state": 5.0,
+            },
+            {
+                "code": pd.NA,
+                "name": pd.NA,
+                "display": pd.NA,
+                "pct": 100.0,
+                "pct_state": 54.0,
+            },
         ]
     )
 
     comparison = areas.compare_to_benchmark(frame, "siga-ms-2023-24").set_index("category")
 
-    assert comparison.loc["soybean", "delta_pp"] == pytest.approx(8.2)
-    assert comparison.loc["pasture", "delta_pp"] == pytest.approx(-8.3)
-    assert comparison.loc["Mystery class", "model_pct"] == 10.0
+    assert comparison.loc["soybean", "model_pct"] == pytest.approx(14.0)
+    assert comparison.loc["soybean", "delta_pp"] == pytest.approx(2.2)
+    assert comparison.loc["pasture", "delta_pp"] == pytest.approx(-28.3)
+    assert comparison.loc["Mystery class", "model_pct"] == 5.0
     assert math.isnan(comparison.loc["Mystery class", "benchmark_pct"])
+    assert (comparison["denominator"] == "state_area").all()
 
 
 def test_render_preview_writes_png_with_boundary_and_percentages(tmp_path):

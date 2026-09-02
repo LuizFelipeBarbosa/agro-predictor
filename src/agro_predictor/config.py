@@ -186,8 +186,6 @@ CANNED_CLASSES: tuple[str, ...] = (
     "Soy_Millet",
 )
 
-IBGE_STATE_AREAS_KM2 = {"MS": 357_142.01, "GO": 340_242.86}
-
 
 def class_style(name: str) -> ClassStyle:
     """Return the registered style or a stable tab10 fallback."""

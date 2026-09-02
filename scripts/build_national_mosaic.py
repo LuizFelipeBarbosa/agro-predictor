@@ -16,7 +16,7 @@ from rasterio.coords import BoundingBox
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
 
-from agro_predictor import config, geo, runs
+from agro_predictor import benchmarks, config, geo, runs
 
 PX = geo.MODIS_PIXEL_SIZE_M
 
@@ -95,7 +95,7 @@ def build_lut(
 
 
 def compute_stats(canvas: np.ndarray, px: float, legend: dict[str, int]) -> dict:
-    """Compute area and classified-area percentage for classes present in a canvas."""
+    """Compute area percentages for classes present in a canvas."""
     counts = np.bincount(canvas.ravel(), minlength=256)
     total_classified = int(np.count_nonzero(canvas))
     if total_classified == 0:
@@ -103,12 +103,15 @@ def compute_stats(canvas: np.ndarray, px: float, legend: dict[str, int]) -> dict
 
     stats = {}
     pixel_area_km2 = px * px / 1e6
+    brazil_area_km2 = benchmarks.brazil_area_km2()
     for name, code in legend.items():
         count = int(counts[code])
         if count:
+            km2 = count * pixel_area_km2
             stats[name] = {
-                "km2": count * pixel_area_km2,
+                "km2": km2,
                 "pct": 100 * count / total_classified,
+                "pct_brazil": 100 * km2 / brazil_area_km2,
             }
     return stats
 

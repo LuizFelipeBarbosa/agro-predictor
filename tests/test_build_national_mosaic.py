@@ -242,3 +242,10 @@ def test_compute_stats_uses_classified_pixels_and_pinned_pixel_area():
     assert stats["Cerrado"]["pct"] == pytest.approx(100 * 2 / 6)
     assert stats["Forest"]["pct"] == pytest.approx(100 * 4 / 6)
     assert sum(entry["pct"] for entry in stats.values()) == pytest.approx(100)
+    brazil_area_km2 = mosaic_builder.benchmarks.brazil_area_km2()
+    assert stats["Cerrado"]["pct_brazil"] == pytest.approx(
+        100 * stats["Cerrado"]["km2"] / brazil_area_km2
+    )
+    assert stats["Forest"]["pct_brazil"] == pytest.approx(
+        100 * stats["Forest"]["km2"] / brazil_area_km2
+    )
