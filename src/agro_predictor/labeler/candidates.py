@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import heapq
 import json
 import math
 from collections import Counter, deque
-from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -73,36 +70,93 @@ class _RawCandidate:
     entropy: float
 
 
-class _BoundedPool:
-    """Keep the lowest-scored pixels without retaining a whole raster."""
+class _ArrayPool:
+    """Keep the lowest-scored pixels using batched NumPy accumulation."""
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
-        self._heap: list[tuple[float, int, int, int, _RawCandidate]] = []
+        self._scores: list[np.ndarray] = []
+        self._tile_indices: list[np.ndarray] = []
+        self._rows: list[np.ndarray] = []
+        self._cols: list[np.ndarray] = []
+        self._window_ids: list[np.ndarray] = []
+        self._positions: list[np.ndarray] = []
+        self._factories: dict[int, _WindowCandidateFactory] = {}
+        self._length = 0
 
-    def offer(
+    def add_factory(self, window_id: int, factory: _WindowCandidateFactory) -> None:
+        self._factories[window_id] = factory
+
+    def offer_batch(
         self,
-        score: float,
-        tie: tuple[int, int, int],
-        candidate_factory: Callable[[], _RawCandidate],
+        scores: np.ndarray,
+        tile_index: int,
+        rows: np.ndarray,
+        cols: np.ndarray,
+        window_id: int,
+        positions: np.ndarray,
     ) -> None:
-        key = (-float(score), -tie[0], -tie[1], -tie[2])
-        if len(self._heap) < self.limit:
-            heapq.heappush(self._heap, (*key, candidate_factory()))
-        elif key > self._heap[0][:4]:
-            heapq.heapreplace(self._heap, (*key, candidate_factory()))
+        scores = np.asarray(scores, dtype=np.float64).ravel()
+        rows = np.asarray(rows, dtype=np.int64).ravel()
+        cols = np.asarray(cols, dtype=np.int64).ravel()
+        positions = np.asarray(positions, dtype=np.int64).ravel()
+        length = len(scores)
+        if not (len(rows) == len(cols) == len(positions) == length):
+            raise ValueError("scores, rows, cols, and positions must have the same length")
+        if length == 0:
+            return
+        if window_id not in self._factories:
+            raise ValueError(f"No candidate factory registered for window {window_id}")
+
+        self._scores.append(scores.copy())
+        self._tile_indices.append(np.full(length, tile_index, dtype=np.int64))
+        self._rows.append(rows.copy())
+        self._cols.append(cols.copy())
+        self._window_ids.append(np.full(length, window_id, dtype=np.int64))
+        self._positions.append(positions.copy())
+        self._length += length
+        if self._length > 2 * self.limit:
+            self._compact()
+
+    def _compact(self) -> None:
+        if self._length == 0:
+            return
+
+        scores = np.concatenate(self._scores)
+        tile_indices = np.concatenate(self._tile_indices)
+        rows = np.concatenate(self._rows)
+        cols = np.concatenate(self._cols)
+        window_ids = np.concatenate(self._window_ids)
+        positions = np.concatenate(self._positions)
+        order = np.lexsort((cols, rows, tile_indices, scores))[: self.limit]
+
+        self._scores = [scores[order]]
+        self._tile_indices = [tile_indices[order]]
+        self._rows = [rows[order]]
+        self._cols = [cols[order]]
+        self._window_ids = [window_ids[order]]
+        self._positions = [positions[order]]
+        self._length = len(order)
+        retained_windows = set(self._window_ids[0].tolist())
+        self._factories = {
+            window_id: factory
+            for window_id, factory in self._factories.items()
+            if window_id in retained_windows
+        }
 
     def sorted_items(self) -> list[tuple[float, _RawCandidate]]:
-        items = [(-entry[0], entry[4]) for entry in self._heap]
-        return sorted(
-            items,
-            key=lambda item: (
-                item[0],
-                item[1].source_tile,
-                item[1].row_idx,
-                item[1].col_idx,
-            ),
-        )
+        self._compact()
+        if self._length == 0:
+            return []
+        return [
+            (float(score), self._factories[int(window_id)].get(int(position)))
+            for score, window_id, position in zip(
+                self._scores[0],
+                self._window_ids[0],
+                self._positions[0],
+                strict=True,
+            )
+        ]
 
 
 class _SpatialHash:
@@ -180,6 +234,25 @@ class _WindowCandidateFactory:
         )
         self.cache[position] = candidate
         return candidate
+
+
+@dataclass(frozen=True)
+class _WindowMetrics:
+    class_codes: np.ndarray
+    rows: np.ndarray
+    cols: np.ndarray
+    native_x: np.ndarray
+    native_y: np.ndarray
+    longitude_values: np.ndarray | None
+    latitude_values: np.ndarray | None
+    normalized: np.ndarray
+    confidence: np.ndarray
+    margins: np.ndarray
+    entropy: np.ndarray
+    stratified_scores: np.ndarray | None
+    longitude_cells: np.ndarray | None
+    latitude_cells: np.ndarray | None
+    high_confidence_scores: np.ndarray | None
 
 
 def _strategy_allocations(strategy: str, count: int) -> dict[str, int]:
@@ -324,6 +397,216 @@ def _make_exclusion_hash(
     return spatial_hash
 
 
+def _window_metrics(
+    probability_source,
+    class_source,
+    window,
+    legend_size: int,
+    code_names: dict[int, str],
+    allocations: dict[str, int],
+    rng: np.random.Generator,
+) -> _WindowMetrics | None:
+    probability_values = probability_source.read(window=window).astype(np.float64)
+    class_values = class_source.read(1, window=window)
+    valid = _valid_probability_mask(probability_values, probability_source.nodatavals)
+    probability_sums = probability_values.sum(axis=0)
+    valid &= probability_sums > 0
+    valid &= class_values != 0
+    valid &= class_values != 255
+    if class_source.nodata is not None:
+        valid &= class_values != class_source.nodata
+    valid &= np.isin(class_values, tuple(code_names))
+
+    flat_positions = np.flatnonzero(valid.ravel())
+    if len(flat_positions) == 0:
+        return None
+
+    window_width = int(window.width)
+    rows = int(window.row_off) + flat_positions // window_width
+    cols = int(window.col_off) + flat_positions % window_width
+    native_x, native_y = xy(
+        probability_source.transform,
+        rows,
+        cols,
+        offset="center",
+    )
+    native_x = np.asarray(native_x, dtype=float)
+    native_y = np.asarray(native_y, dtype=float)
+
+    flat_probabilities = probability_values.reshape(legend_size, -1)[:, flat_positions]
+    sums = probability_sums.ravel()[flat_positions]
+    normalized = flat_probabilities / sums
+    if legend_size == 1:
+        confidence = normalized[0]
+        margins = confidence.copy()
+        entropy = np.zeros_like(confidence)
+    else:
+        partitioned = np.partition(normalized, legend_size - 2, axis=0)
+        confidence = partitioned[-1]
+        margins = partitioned[-1] - partitioned[-2]
+        log_values = np.zeros_like(normalized)
+        np.log(normalized, out=log_values, where=normalized > 0)
+        entropy = -(normalized * log_values).sum(axis=0) / math.log(legend_size)
+
+    longitude_values: np.ndarray | None = None
+    latitude_values: np.ndarray | None = None
+    stratified_scores: np.ndarray | None = None
+    longitude_cells: np.ndarray | None = None
+    latitude_cells: np.ndarray | None = None
+    if allocations.get("stratified", 0):
+        if probability_source.crs == _WGS84:
+            longitude_values = native_x.copy()
+            latitude_values = native_y.copy()
+        else:
+            longitude_list, latitude_list = warp_transform(
+                probability_source.crs,
+                _WGS84,
+                native_x.tolist(),
+                native_y.tolist(),
+            )
+            longitude_values = np.asarray(longitude_list)
+            latitude_values = np.asarray(latitude_list)
+        longitude_cells, latitude_cells = geo.grid_cells(
+            longitude_values,
+            latitude_values,
+            0.25,
+        )
+        stratified_scores = rng.random(len(flat_positions))
+
+    high_confidence_scores = None
+    if allocations.get("high_confidence", 0):
+        high_confidence_scores = rng.random(len(flat_positions))
+
+    return _WindowMetrics(
+        class_codes=class_values.ravel()[flat_positions],
+        rows=rows,
+        cols=cols,
+        native_x=native_x,
+        native_y=native_y,
+        longitude_values=longitude_values,
+        latitude_values=latitude_values,
+        normalized=normalized,
+        confidence=confidence,
+        margins=margins,
+        entropy=entropy,
+        stratified_scores=stratified_scores,
+        longitude_cells=longitude_cells,
+        latitude_cells=latitude_cells,
+        high_confidence_scores=high_confidence_scores,
+    )
+
+
+def _offer_window(
+    metrics: _WindowMetrics,
+    tile_index: int,
+    window_id: int,
+    source_tile: str,
+    code_names: dict[int, str],
+    allocations: dict[str, int],
+    pools: dict[str, dict[object, _ArrayPool]],
+    class_pool_limit: int,
+    stratified_pool_limit: int,
+    high_confidence_threshold: float,
+) -> None:
+    offers: list[tuple[_ArrayPool, np.ndarray, np.ndarray]] = []
+    for code, class_name in sorted(code_names.items()):
+        class_indices = np.flatnonzero(metrics.class_codes == code)
+        if len(class_indices) == 0:
+            continue
+
+        if allocations.get("uncertainty", 0):
+            pool = pools["uncertainty"].setdefault(class_name, _ArrayPool(class_pool_limit))
+            selected = _lowest_indices(
+                class_indices,
+                metrics.margins,
+                metrics.rows,
+                metrics.cols,
+                pool.limit,
+            )
+            offers.append((pool, metrics.margins[selected], selected))
+
+        if allocations.get("high_confidence", 0):
+            high_confidence_scores = metrics.high_confidence_scores
+            assert high_confidence_scores is not None
+            eligible = class_indices[metrics.confidence[class_indices] >= high_confidence_threshold]
+            if len(eligible):
+                pool = pools["high_confidence"].setdefault(class_name, _ArrayPool(class_pool_limit))
+                selected = _lowest_indices(
+                    eligible,
+                    high_confidence_scores,
+                    metrics.rows,
+                    metrics.cols,
+                    pool.limit,
+                )
+                offers.append((pool, high_confidence_scores[selected], selected))
+
+        if allocations.get("stratified", 0):
+            longitude_cells = metrics.longitude_cells
+            latitude_cells = metrics.latitude_cells
+            stratified_scores = metrics.stratified_scores
+            assert longitude_cells is not None
+            assert latitude_cells is not None
+            assert stratified_scores is not None
+            class_cells = np.column_stack(
+                (longitude_cells[class_indices], latitude_cells[class_indices])
+            )
+            for longitude_cell, latitude_cell in np.unique(class_cells, axis=0):
+                in_cell = class_indices[
+                    (longitude_cells[class_indices] == longitude_cell)
+                    & (latitude_cells[class_indices] == latitude_cell)
+                ]
+                key = (class_name, int(longitude_cell), int(latitude_cell))
+                pool = pools["stratified"].setdefault(key, _ArrayPool(stratified_pool_limit))
+                selected = _lowest_indices(
+                    in_cell,
+                    stratified_scores,
+                    metrics.rows,
+                    metrics.cols,
+                    pool.limit,
+                )
+                offers.append((pool, stratified_scores[selected], selected))
+
+    if not offers:
+        return
+
+    offered_positions = np.unique(np.concatenate([positions for _, _, positions in offers]))
+    factory = _WindowCandidateFactory(
+        source_tile=source_tile,
+        code_names=code_names,
+        class_codes=metrics.class_codes[offered_positions].copy(),
+        rows=metrics.rows[offered_positions].copy(),
+        cols=metrics.cols[offered_positions].copy(),
+        native_x=metrics.native_x[offered_positions].copy(),
+        native_y=metrics.native_y[offered_positions].copy(),
+        longitude_values=(
+            None
+            if metrics.longitude_values is None
+            else metrics.longitude_values[offered_positions].copy()
+        ),
+        latitude_values=(
+            None
+            if metrics.latitude_values is None
+            else metrics.latitude_values[offered_positions].copy()
+        ),
+        normalized=metrics.normalized[:, offered_positions].copy(),
+        confidence=metrics.confidence[offered_positions].copy(),
+        margins=metrics.margins[offered_positions].copy(),
+        entropy=metrics.entropy[offered_positions].copy(),
+        cache={},
+    )
+    for pool, scores, positions in offers:
+        compact_positions = np.searchsorted(offered_positions, positions)
+        pool.add_factory(window_id, factory)
+        pool.offer_batch(
+            scores,
+            tile_index,
+            metrics.rows[positions],
+            metrics.cols[positions],
+            window_id,
+            compact_positions,
+        )
+
+
 def _scan_tile(
     tile_index: int,
     class_result: runs.ResultTif,
@@ -331,24 +614,16 @@ def _scan_tile(
     code_names: dict[int, str],
     legend_size: int,
     allocations: dict[str, int],
-    pools: dict[str, dict[object, _BoundedPool]],
+    pools: dict[str, dict[object, _ArrayPool]],
     rng: np.random.Generator,
     high_confidence_threshold: float,
-    exclusion_longitudes: np.ndarray,
-    exclusion_latitudes: np.ndarray,
-    min_distance_m: float,
+    exclusions: _SpatialHash,
 ) -> _TileContext:
     with (
         rasterio.open(probability_result.path) as probability_source,
         rasterio.open(class_result.path) as class_source,
     ):
         _validate_raster_pair(probability_source, class_source, legend_size, class_result.tile)
-        exclusions = _make_exclusion_hash(
-            probability_source.crs,
-            exclusion_longitudes,
-            exclusion_latitudes,
-            min_distance_m,
-        )
         context = _TileContext(probability_source.transform, probability_source.crs, exclusions)
         class_pool_limit = max(
             1,
@@ -357,168 +632,37 @@ def _scan_tile(
         )
         stratified_pool_limit = max(_OVERSAMPLE_FACTOR, allocations.get("stratified", 0))
 
-        for _, window in probability_source.block_windows():
-            probability_values = probability_source.read(window=window).astype(np.float64)
-            class_values = class_source.read(1, window=window)
-            valid = _valid_probability_mask(probability_values, probability_source.nodatavals)
-            probability_sums = probability_values.sum(axis=0)
-            valid &= probability_sums > 0
-            valid &= class_values != 0
-            valid &= class_values != 255
-            if class_source.nodata is not None:
-                valid &= class_values != class_source.nodata
-            valid &= np.isin(class_values, tuple(code_names))
-
-            flat_positions = np.flatnonzero(valid.ravel())
-            if len(flat_positions) == 0:
+        for block_index, (_, window) in enumerate(probability_source.block_windows()):
+            metrics = _window_metrics(
+                probability_source,
+                class_source,
+                window,
+                legend_size,
+                code_names,
+                allocations,
+                rng,
+            )
+            if metrics is None:
                 continue
-
-            window_width = int(window.width)
-            rows = int(window.row_off) + flat_positions // window_width
-            cols = int(window.col_off) + flat_positions % window_width
-            native_x, native_y = xy(
-                probability_source.transform,
-                rows,
-                cols,
-                offset="center",
+            window_id = (tile_index << 32) | block_index
+            _offer_window(
+                metrics,
+                tile_index,
+                window_id,
+                class_result.tile,
+                code_names,
+                allocations,
+                pools,
+                class_pool_limit,
+                stratified_pool_limit,
+                high_confidence_threshold,
             )
-            native_x = np.asarray(native_x, dtype=float)
-            native_y = np.asarray(native_y, dtype=float)
-
-            flat_probabilities = probability_values.reshape(legend_size, -1)[:, flat_positions]
-            sums = probability_sums.ravel()[flat_positions]
-            normalized = flat_probabilities / sums
-            if legend_size == 1:
-                confidence = normalized[0]
-                margins = confidence.copy()
-                entropy = np.zeros_like(confidence)
-            else:
-                partitioned = np.partition(normalized, legend_size - 2, axis=0)
-                confidence = partitioned[-1]
-                margins = partitioned[-1] - partitioned[-2]
-                log_values = np.zeros_like(normalized)
-                np.log(normalized, out=log_values, where=normalized > 0)
-                entropy = -(normalized * log_values).sum(axis=0) / math.log(legend_size)
-            class_codes = class_values.ravel()[flat_positions]
-
-            longitude_values: np.ndarray | None = None
-            latitude_values: np.ndarray | None = None
-            stratified_scores: np.ndarray | None = None
-            longitude_cells: np.ndarray | None = None
-            latitude_cells: np.ndarray | None = None
-            if allocations.get("stratified", 0):
-                if probability_source.crs == _WGS84:
-                    longitude_values = native_x.copy()
-                    latitude_values = native_y.copy()
-                else:
-                    longitude_list, latitude_list = warp_transform(
-                        probability_source.crs,
-                        _WGS84,
-                        native_x.tolist(),
-                        native_y.tolist(),
-                    )
-                    longitude_values = np.asarray(longitude_list)
-                    latitude_values = np.asarray(latitude_list)
-                longitude_cells, latitude_cells = geo.grid_cells(
-                    longitude_values,
-                    latitude_values,
-                    0.25,
-                )
-                stratified_scores = rng.random(len(flat_positions))
-
-            high_confidence_scores = None
-            if allocations.get("high_confidence", 0):
-                high_confidence_scores = rng.random(len(flat_positions))
-
-            candidate_factory = _WindowCandidateFactory(
-                source_tile=class_result.tile,
-                code_names=code_names,
-                class_codes=class_codes,
-                rows=rows,
-                cols=cols,
-                native_x=native_x,
-                native_y=native_y,
-                longitude_values=longitude_values,
-                latitude_values=latitude_values,
-                normalized=normalized,
-                confidence=confidence,
-                margins=margins,
-                entropy=entropy,
-                cache={},
-            )
-
-            for code, class_name in sorted(code_names.items()):
-                class_indices = np.flatnonzero(class_codes == code)
-                if len(class_indices) == 0:
-                    continue
-
-                if allocations.get("uncertainty", 0):
-                    pool = pools["uncertainty"].setdefault(
-                        class_name, _BoundedPool(class_pool_limit)
-                    )
-                    selected = _lowest_indices(class_indices, margins, rows, cols, pool.limit)
-                    for position in selected:
-                        tie = (tile_index, int(rows[position]), int(cols[position]))
-                        pool.offer(
-                            margins[position],
-                            tie,
-                            partial(candidate_factory.get, int(position)),
-                        )
-
-                if allocations.get("high_confidence", 0):
-                    eligible = class_indices[confidence[class_indices] >= high_confidence_threshold]
-                    if len(eligible):
-                        pool = pools["high_confidence"].setdefault(
-                            class_name, _BoundedPool(class_pool_limit)
-                        )
-                        selected = _lowest_indices(
-                            eligible,
-                            high_confidence_scores,
-                            rows,
-                            cols,
-                            pool.limit,
-                        )
-                        for position in selected:
-                            tie = (tile_index, int(rows[position]), int(cols[position]))
-                            pool.offer(
-                                high_confidence_scores[position],
-                                tie,
-                                partial(candidate_factory.get, int(position)),
-                            )
-
-                if allocations.get("stratified", 0):
-                    class_cells = np.column_stack(
-                        (longitude_cells[class_indices], latitude_cells[class_indices])
-                    )
-                    for longitude_cell, latitude_cell in np.unique(class_cells, axis=0):
-                        in_cell = class_indices[
-                            (longitude_cells[class_indices] == longitude_cell)
-                            & (latitude_cells[class_indices] == latitude_cell)
-                        ]
-                        key = (class_name, int(longitude_cell), int(latitude_cell))
-                        pool = pools["stratified"].setdefault(
-                            key, _BoundedPool(stratified_pool_limit)
-                        )
-                        selected = _lowest_indices(
-                            in_cell,
-                            stratified_scores,
-                            rows,
-                            cols,
-                            pool.limit,
-                        )
-                        for position in selected:
-                            tie = (tile_index, int(rows[position]), int(cols[position]))
-                            pool.offer(
-                                stratified_scores[position],
-                                tie,
-                                partial(candidate_factory.get, int(position)),
-                            )
 
         return context
 
 
 def _round_robin_strata(
-    pools: dict[object, _BoundedPool], limit: int
+    pools: dict[object, _ArrayPool], limit: int
 ) -> list[tuple[float, _RawCandidate]]:
     by_class: dict[str, deque] = {}
     for key in sorted(pools):
@@ -541,7 +685,7 @@ def _round_robin_strata(
 
 def _strategy_candidates(
     strategy: str,
-    pools: dict[object, _BoundedPool],
+    pools: dict[object, _ArrayPool],
     quota: int,
 ) -> list[tuple[float, _RawCandidate]]:
     if strategy == "stratified":
@@ -626,7 +770,7 @@ def _candidate_spec(
 
 def _select_candidates(
     allocations: dict[str, int],
-    pools: dict[str, dict[object, _BoundedPool]],
+    pools: dict[str, dict[object, _ArrayPool]],
     contexts: dict[str, _TileContext],
     min_distance_m: float,
     class_names: tuple[str, ...],
@@ -778,23 +922,37 @@ def build_candidates(
         )
 
     exclusion_longitudes, exclusion_latitudes = _load_exclusion_coordinates(exclude_points)
-    pools: dict[str, dict[object, _BoundedPool]] = {component: {} for component in allocations}
+    pools: dict[str, dict[object, _ArrayPool]] = {component: {} for component in allocations}
     contexts: dict[str, _TileContext] = {}
+    exclusions_by_crs: dict[str, _SpatialHash] = {}
     rng = np.random.default_rng(seed)
     for tile_index, class_result in enumerate(class_results):
+        probability_result = probability_by_tile[class_result.tile]
+        with rasterio.open(probability_result.path) as probability_source:
+            probability_crs = probability_source.crs
+        if probability_crs is None:
+            raise RuntimeError(
+                f"Probability and class rasters for tile {class_result.tile} must declare a CRS"
+            )
+        crs_key = probability_crs.to_wkt()
+        if crs_key not in exclusions_by_crs:
+            exclusions_by_crs[crs_key] = _make_exclusion_hash(
+                probability_crs,
+                exclusion_longitudes,
+                exclusion_latitudes,
+                min_distance_m,
+            )
         contexts[class_result.tile] = _scan_tile(
             tile_index,
             class_result,
-            probability_by_tile[class_result.tile],
+            probability_result,
             code_names,
             len(manifest.legend),
             allocations,
             pools,
             rng,
             high_confidence_threshold,
-            exclusion_longitudes,
-            exclusion_latitudes,
-            min_distance_m,
+            exclusions_by_crs[crs_key],
         )
 
     class_names = tuple(entry.name for entry in manifest.legend)

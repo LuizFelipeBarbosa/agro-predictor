@@ -1,6 +1,8 @@
+import heapq
 import json
 import math
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -9,8 +11,45 @@ import pytest
 from rasterio.transform import xy
 from rasterio.warp import transform as warp_transform
 
-from agro_predictor.labeler.candidates import build_candidates
+from agro_predictor.labeler.candidates import (
+    _ArrayPool,
+    _RawCandidate,
+    _WindowCandidateFactory,
+    build_candidates,
+)
 from conftest import RASTER_CRS, TRANSFORM
+
+
+class _ReferenceBoundedPool:
+    """Copy of the per-item heap implementation replaced by _ArrayPool."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self._heap: list[tuple[float, int, int, int, _RawCandidate]] = []
+
+    def offer(
+        self,
+        score: float,
+        tie: tuple[int, int, int],
+        candidate_factory: Callable[[], _RawCandidate],
+    ) -> None:
+        key = (-float(score), -tie[0], -tie[1], -tie[2])
+        if len(self._heap) < self.limit:
+            heapq.heappush(self._heap, (*key, candidate_factory()))
+        elif key > self._heap[0][:4]:
+            heapq.heapreplace(self._heap, (*key, candidate_factory()))
+
+    def sorted_items(self) -> list[tuple[float, _RawCandidate]]:
+        items = [(-entry[0], entry[4]) for entry in self._heap]
+        return sorted(
+            items,
+            key=lambda item: (
+                item[0],
+                item[1].source_tile,
+                item[1].row_idx,
+                item[1].col_idx,
+            ),
+        )
 
 
 def _empty_exclusions() -> pd.DataFrame:
@@ -27,6 +66,62 @@ def _candidate_rows(db_path: Path, columns: str = "*") -> list[tuple]:
         return connection.execute(
             f"SELECT {columns} FROM candidates ORDER BY source_tile, row_idx, col_idx"
         ).fetchall()
+
+
+@pytest.mark.parametrize("limit", [1, 5, 50])
+def test_array_pool_matches_reference_heap_for_tied_random_scores(limit):
+    rng = np.random.default_rng(20260902)
+    array_pool = _ArrayPool(limit)
+    reference_pool = _ReferenceBoundedPool(limit)
+    window_id = 0
+
+    for tile_index in range(4):
+        tile_scores = rng.integers(0, 8, size=173).astype(np.float64)
+        start = 0
+        while start < len(tile_scores):
+            stop = min(start + int(rng.integers(1, 32)), len(tile_scores))
+            scores = tile_scores[start:stop]
+            pixel_indices = np.arange(start, stop)
+            rows = pixel_indices // 19
+            cols = pixel_indices % 19
+            positions = np.arange(len(scores))
+            factory = _WindowCandidateFactory(
+                source_tile=f"tile-{tile_index:02d}",
+                code_names={1: "class"},
+                class_codes=np.ones(len(scores), dtype=np.uint8),
+                rows=rows.copy(),
+                cols=cols.copy(),
+                native_x=cols.astype(float),
+                native_y=rows.astype(float),
+                longitude_values=None,
+                latitude_values=None,
+                normalized=np.ones((1, len(scores))),
+                confidence=np.ones(len(scores)),
+                margins=scores.copy(),
+                entropy=np.zeros(len(scores)),
+                cache={},
+            )
+
+            array_pool.add_factory(window_id, factory)
+            array_pool.offer_batch(
+                scores,
+                tile_index,
+                rows,
+                cols,
+                window_id,
+                positions,
+            )
+            for position in positions:
+                reference_pool.offer(
+                    scores[position],
+                    (tile_index, int(rows[position]), int(cols[position])),
+                    lambda position=int(position), factory=factory: factory.get(position),
+                )
+
+            window_id += 1
+            start = stop
+
+    assert array_pool.sorted_items() == reference_pool.sorted_items()
 
 
 def test_probability_margin_entropy_and_authoritative_class(make_run_dir, tmp_path):
@@ -165,7 +260,7 @@ def test_minimum_native_crs_distance_is_respected(make_run_dir, tmp_path):
             assert math.dist(first, second) >= minimum_distance
 
 
-def test_same_seed_produces_same_pixels_and_priorities(make_run_dir, tmp_path):
+def test_same_seed_produces_identical_candidate_rows(make_run_dir, tmp_path):
     shape = (10, 10)
     class_data = (np.arange(np.prod(shape)).reshape(shape) % 3 + 1).astype(np.uint8)
     run_dir = make_run_dir(
@@ -188,8 +283,7 @@ def test_same_seed_produces_same_pixels_and_priorities(make_run_dir, tmp_path):
             db_path=db_path,
         )
 
-    columns = "source_tile, row_idx, col_idx, strategy, priority"
-    assert _candidate_rows(first_db, columns) == _candidate_rows(second_db, columns)
+    assert _candidate_rows(first_db) == _candidate_rows(second_db)
 
 
 def test_rebuild_skips_existing_pixels(make_run_dir, tmp_path):
