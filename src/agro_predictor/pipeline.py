@@ -35,6 +35,7 @@ from pysits import (
 from agro_predictor import areas, postprocess, runs
 from agro_predictor import validation as validation_metrics
 from agro_predictor.config import (
+    DEFAULT_FOOTPRINT_CLASSES,
     LABELS_CACHE_DIR,
     OUTPUT_ROOT,
     RunConfig,
@@ -480,23 +481,35 @@ def _write_optional_review(
             print(f"Review export failed ({error}); run labels review for this run later.")
 
 
-def _apply_urban_constraint(config: RunConfig, output_dir: Path) -> None:
-    """Apply the urban constraint to state runs whose ROI is a boundary path."""
-    if isinstance(config.roi, Path):
-        try:
-            footprint_year = crop_year_end(config.end_date)
-            stats = postprocess.constrain_urban(
+def _apply_postprocessing(config: RunConfig, output_dir: Path) -> None:
+    """Apply the class prior and footprint constraints to state runs whose ROI is a boundary path."""
+    if not isinstance(config.roi, Path):
+        return
+    try:
+        footprint_year = crop_year_end(config.end_date)
+        if config.prior_tau is not None:
+            uf = Path(config.roi).stem.split("_")[0].upper()
+            prior = postprocess.compute_state_prior(uf, footprint_year)
+            prior_stats = postprocess.apply_class_prior(
                 output_dir,
-                footprint_year=footprint_year,
+                prior=prior,
+                tau=config.prior_tau,
             )
-            print(f"Urban constraint: reclassified {stats['reclassified_pixels']} pixel(s)")
-        except Exception:  # noqa: BLE001 — the classified map is already safe on disk
-            traceback.print_exc()
-            print(
-                f"Urban constraint failed; run later: "
-                f"agro-predictor constrain-urban --dir {output_dir} "
-                f"(then re-run 'areas' and 'validate-map' to refresh stats)"
-            )
+            print(f"Class prior: reclassified {prior_stats['pixels_changed']} pixel(s)")
+        results = postprocess.constrain_footprints(
+            output_dir,
+            classes=config.footprint_classes,
+            footprint_year=footprint_year,
+        )
+        for class_name, stats in results.items():
+            print(f"{class_name} constraint: reclassified {stats['reclassified_pixels']} pixel(s)")
+    except Exception:  # noqa: BLE001 — the classified map is already safe on disk
+        traceback.print_exc()
+        print(
+            f"Postprocessing failed; run later: "
+            f"agro-predictor constrain-urban --dir {output_dir} "
+            f"(then re-run 'areas' and 'validate-map' to refresh stats)"
+        )
 
 
 def run(config: RunConfig) -> Path:
@@ -541,9 +554,15 @@ def run(config: RunConfig) -> Path:
         smooth_neigh_fraction=config.smooth_neigh_fraction,
         smooth_smoothness=config.smooth_smoothness,
         smooth_per_tile=config.smooth_per_tile,
+        prior_tau=config.prior_tau,
+        footprint_classes=(
+            config.footprint_classes
+            if config.footprint_classes != DEFAULT_FOOTPRINT_CLASSES
+            else ()
+        ),
     )
     _write_optional_review(config, output_dir, labels_frame, class_map, smoothed)
-    _apply_urban_constraint(config, output_dir)
+    _apply_postprocessing(config, output_dir)
     _finalize(output_dir, config.name, config)
     print(f"Done. Outputs in {output_dir}")
     return output_dir

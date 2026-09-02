@@ -1,3 +1,5 @@
+import json
+
 from agro_predictor import areas, config, runs
 
 
@@ -66,3 +68,39 @@ def test_areas_loads_manifest_written_by_runs(make_run_dir):
         for entry in runs.load_manifest(run_dir).legend
     ]
     assert areas.load_run_legend(run_dir) == expected
+
+
+def test_write_run_manifest_omits_unset_postprocessing_fields(make_run_dir):
+    run_dir = make_run_dir()
+
+    manifest_path = runs.write_run_manifest(
+        run_dir,
+        labels=("Cerrado", "Forest", "Pasture"),
+        version="v1",
+        start_date="2023-09-14",
+        end_date="2024-08-31",
+        bands=("NDVI", "EVI"),
+    )
+
+    raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "prior_tau" not in raw_manifest
+    assert "footprint_classes" not in raw_manifest
+
+
+def test_write_run_manifest_records_set_postprocessing_fields(make_run_dir):
+    run_dir = make_run_dir()
+
+    manifest_path = runs.write_run_manifest(
+        run_dir,
+        labels=("Cerrado", "Forest", "Pasture"),
+        version="v1",
+        start_date="2023-09-14",
+        end_date="2024-08-31",
+        bands=("NDVI", "EVI"),
+        prior_tau=0.5,
+        footprint_classes=("Urban", "Sugarcane"),
+    )
+
+    raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert raw_manifest["prior_tau"] == 0.5
+    assert raw_manifest["footprint_classes"] == ["Urban", "Sugarcane"]

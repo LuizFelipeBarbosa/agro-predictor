@@ -7,16 +7,21 @@ from collections.abc import Iterable
 from contextlib import ExitStack
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import rasterio
 from rasterio.enums import Resampling
+from rasterio.features import geometry_mask
 from rasterio.warp import reproject, transform_bounds
 from rasterio.windows import Window, from_bounds
 
 from agro_predictor import config, geo, runs
+from agro_predictor.mapbiomas import MAPBIOMAS_URL, class_map_for_state
+from agro_predictor.roi import fetch_state_boundary
 
 DEFAULT_MAX_DISTANCE_M = 2000.0
 BUILTUP_CODE = 24
+_PRIOR_FLOOR = 1e-4
 FOOTPRINT_DEFAULTS: dict[str, tuple[frozenset[int], float]] = {
     "Urban": (frozenset({24}), 2000.0),
     "Sugarcane": (frozenset({20}), 5000.0),
@@ -30,6 +35,159 @@ def default_footprint_year() -> int:
     from agro_predictor.mapbiomas import stability_years_for
 
     return stability_years_for(config.crop_year_end(config.CROP_YEAR_END))[1]
+
+
+def compute_state_prior(
+    uf: str,
+    year: int,
+    *,
+    mapbiomas_open=rasterio.open,
+    decimation: int = 16,
+) -> dict[str, float]:
+    """Return MapBiomas class shares within a state's boundary."""
+    boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
+    state_shape = boundary.union_all()
+    lon_min, lat_min, lon_max, lat_max = boundary.total_bounds
+
+    with mapbiomas_open(MAPBIOMAS_URL.format(year=year)) as source:
+        window = from_bounds(
+            lon_min,
+            lat_min,
+            lon_max,
+            lat_max,
+            transform=source.transform,
+        )
+        out_height = max(1, round(window.height / decimation))
+        out_width = max(1, round(window.width / decimation))
+        land_cover = source.read(
+            1,
+            window=window,
+            out_shape=(out_height, out_width),
+            resampling=Resampling.nearest,
+            boundless=True,
+            fill_value=0,
+        )
+        decimated_transform = source.window_transform(window) * rasterio.Affine.scale(
+            window.width / out_width,
+            window.height / out_height,
+        )
+
+    inside_state = geometry_mask(
+        [state_shape],
+        out_shape=land_cover.shape,
+        transform=decimated_transform,
+        invert=True,
+    )
+    class_map = class_map_for_state(uf)
+    counts: dict[str, int] = {}
+    codes, code_counts = np.unique(land_cover[inside_state], return_counts=True)
+    for code, count in zip(codes, code_counts, strict=True):
+        class_name = class_map.get(int(code))
+        if class_name is not None:
+            counts[class_name] = counts.get(class_name, 0) + int(count)
+
+    total = sum(counts.values())
+    if total == 0:
+        return {}
+    return {class_name: count / total for class_name, count in counts.items()}
+
+
+def apply_class_prior(
+    run_dir: Path,
+    *,
+    prior: dict[str, float],
+    tau: float,
+    floor: float = _PRIOR_FLOOR,
+) -> dict:
+    """Reclassify run tiles after weighting probabilities by class prevalence."""
+    run_dir = Path(run_dir)
+    legend = runs.legend_entries(_load_labels(run_dir))
+    class_count = len(legend)
+    effective_prior = {
+        entry.name: max(float(prior.get(entry.name, floor)), floor) for entry in legend
+    }
+    stats = {
+        "tau": tau,
+        "prior": effective_prior,
+        "floor": floor,
+        "pixels_changed": 0,
+        "changes": {},
+        "per_tile": {},
+    }
+    weights = np.array(
+        [(class_count * effective_prior[entry.name]) ** tau for entry in legend],
+        dtype=np.float64,
+    )
+    names_by_code = {entry.code: entry.name for entry in legend}
+    class_tiles = sorted(
+        path
+        for path in run_dir.glob("TERRA_MODIS_*_class_*.tif")
+        if not path.stem.endswith("_clipped") and "mosaic" not in path.name
+    )
+
+    for class_path in class_tiles:
+        probability_path = _probability_path(class_path)
+        if probability_path is None:
+            continue
+
+        with rasterio.open(class_path) as class_source:
+            classes = class_source.read(1)
+            class_nodata = class_source.nodata
+        with rasterio.open(probability_path) as probability_source:
+            if (
+                probability_source.height != classes.shape[0]
+                or probability_source.width != classes.shape[1]
+                or probability_source.count != class_count
+            ):
+                continue
+            probabilities = probability_source.read().astype(np.float64, copy=False)
+            probability_nodata = probability_source.nodata
+
+        tile_stats = {"pixels_changed": 0, "changes": {}}
+        stats["per_tile"][class_path.name] = tile_stats
+        if tau == 0:
+            continue
+
+        invalid = ~np.isfinite(probabilities)
+        if probability_nodata is not None:
+            if np.isnan(probability_nodata):
+                invalid |= np.isnan(probabilities)
+            else:
+                invalid |= probabilities == probability_nodata
+
+        comparable = probabilities * weights[:, np.newaxis, np.newaxis]
+        comparable[invalid] = -np.inf
+        valid_pixels = np.any(~invalid, axis=0)
+        if class_nodata is not None:
+            valid_pixels &= classes != class_nodata
+        winning_codes = np.argmax(comparable, axis=0) + 1
+        changed = valid_pixels & (winning_codes != classes)
+        changed_count = int(np.count_nonzero(changed))
+        if changed_count == 0:
+            continue
+
+        old_codes = classes[changed].copy()
+        new_codes = winning_codes[changed]
+        classes[changed] = new_codes.astype(classes.dtype, copy=False)
+        with rasterio.open(class_path, "r+") as destination:
+            destination.write(classes, 1)
+
+        pairs, pair_counts = np.unique(
+            np.column_stack((old_codes, new_codes)),
+            axis=0,
+            return_counts=True,
+        )
+        for (old_code, new_code), count in zip(pairs, pair_counts, strict=True):
+            old_name = names_by_code.get(int(old_code), str(int(old_code)))
+            new_name = names_by_code.get(int(new_code), str(int(new_code)))
+            change_name = f"{old_name}->{new_name}"
+            tile_stats["changes"][change_name] = int(count)
+            stats["changes"][change_name] = stats["changes"].get(change_name, 0) + int(count)
+        tile_stats["pixels_changed"] = changed_count
+        stats["pixels_changed"] += changed_count
+
+    _write_stats(run_dir, stats, "prior_constraint.json")
+    return stats
 
 
 def constrain_urban(
@@ -64,6 +222,8 @@ def constrain_to_footprint(
     builtup_raster: str | Path | None = None,
     footprint_year: int | None = None,
     stats_name: str | None = None,
+    prior: dict[str, float] | None = None,
+    tau: float = 0.0,
 ) -> dict:
     """Constrain a predicted class to its MapBiomas footprint and distance buffer."""
     run_dir = Path(run_dir)
@@ -90,6 +250,11 @@ def constrain_to_footprint(
 
     stats["urban_code"] = int(target_code)
     names_by_code = {entry.code: entry.name for entry in legend}
+    code_prior = (
+        None
+        if prior is None
+        else {code: prior.get(name, _PRIOR_FLOOR) for code, name in names_by_code.items()}
+    )
 
     with ExitStack() as stack:
         builtup_source = None
@@ -105,6 +270,8 @@ def constrain_to_footprint(
                 builtup_raster=builtup_raster,
                 footprint_year=footprint_year,
                 stack=stack,
+                prior=code_prior,
+                tau=tau,
             )
             stats["kept_pixels"] += tile_stats["kept_pixels"]
             stats["reclassified_pixels"] += tile_stats["reclassified_pixels"]
@@ -130,8 +297,19 @@ def constrain_footprints(
     classes: Iterable[str] = ("Urban", "Sugarcane", "Coffee", "Rice"),
     footprint_year: int | None = None,
     overrides: dict[str, tuple[Iterable[int], float]] | None = None,
+    prior: dict[str, float] | None = None,
+    tau: float = 0.0,
 ) -> dict[str, dict]:
     """Constrain several predicted classes to their configured MapBiomas footprints."""
+    if prior is None:
+        prior_path = Path(run_dir) / "prior_constraint.json"
+        if prior_path.exists():
+            prior_stats = json.loads(prior_path.read_text(encoding="utf-8"))
+            prior = prior_stats["prior"]
+            tau = prior_stats["tau"]
+        else:
+            tau = 0.0
+
     resolved_overrides = overrides or {}
     results = {}
     for class_name in classes:
@@ -145,6 +323,8 @@ def constrain_footprints(
             mapbiomas_codes=codes,
             max_distance_m=max_distance_m,
             footprint_year=footprint_year,
+            prior=prior,
+            tau=tau,
         )
     return results
 
@@ -161,6 +341,8 @@ def _reclassify_tile(
     builtup_raster: str | Path | None,
     footprint_year: int | None,
     stack: ExitStack,
+    prior: dict[int, float] | None = None,
+    tau: float = 0.0,
 ) -> tuple[object | None, dict]:
     with rasterio.open(class_path) as class_source:
         classes = class_source.read(1)
@@ -223,6 +405,8 @@ def _reclassify_tile(
         candidates,
         excluded_code=target_code,
         class_count=class_count,
+        prior=prior,
+        tau=tau,
     )
     tile_stats["reclassified_pixels"] = int(candidate_indexes.size)
     tile_stats["unresolved_pixels"] = candidate_count - tile_stats["reclassified_pixels"]
@@ -359,6 +543,8 @@ def _runner_up_classes(
     *,
     excluded_code: int,
     class_count: int,
+    prior: dict[int, float] | None = None,
+    tau: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     candidate_indexes = np.flatnonzero(candidates)
     with rasterio.open(probability_path) as source:
@@ -397,6 +583,21 @@ def _runner_up_classes(
     resolved = ~invalid[excluded_index] & (valid_counts > 0) & ~flat
 
     comparable[included_invalid] = -np.inf
+    if prior is not None:
+        included_codes = np.flatnonzero(included_indexes) + 1
+        weights = np.array(
+            [
+                (class_count * max(prior.get(int(code), _PRIOR_FLOOR), _PRIOR_FLOOR)) ** tau
+                for code in included_codes
+            ],
+            dtype=np.float64,
+        )
+        np.multiply(
+            comparable,
+            weights[:, np.newaxis],
+            out=comparable,
+            where=np.isfinite(comparable),
+        )
     winning_included_indexes = np.argmax(comparable, axis=0)
     band_indexes = np.flatnonzero(included_indexes)[winning_included_indexes]
     winning_codes = band_indexes + 1

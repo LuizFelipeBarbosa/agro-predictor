@@ -44,6 +44,7 @@ TIMELAPSE_ROOT = PROJECT_ROOT / "data" / "timelapse"
 TIMELAPSE_CACHE_DIR = PROJECT_ROOT / "data" / "cache" / "timelapse"
 KNOWN_BANDS = ("NDVI", "EVI", "BLUE", "RED", "NIR", "MIR")
 CANNED_SAMPLE_BANDS = ("NDVI", "EVI", "NIR", "MIR")
+DEFAULT_FOOTPRINT_CLASSES: tuple[str, ...] = ("Urban",)
 
 # BDC data on data.inpe.br is open access (verified 2026-08: anonymous range
 # requests succeed) and sits ships a default token, so no BDC_ACCESS_KEY is
@@ -110,6 +111,8 @@ class RunConfig:
     # When set, restrict a local-cache cube to these tiles (tiles outside the
     # ROI polygon make sits_classify fail with a terra "invalid extent").
     local_tiles: tuple[str, ...] | None = None
+    prior_tau: float | None = None
+    footprint_classes: tuple[str, ...] = DEFAULT_FOOTPRINT_CLASSES
 
     def __post_init__(self) -> None:
         unknown = sorted(set(self.bands) - set(KNOWN_BANDS))

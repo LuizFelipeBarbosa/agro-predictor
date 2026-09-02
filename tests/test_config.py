@@ -1,4 +1,5 @@
 import re
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -114,8 +115,6 @@ def test_smoothing_parameters_default_to_none():
 
 
 def test_smoothing_parameters_can_be_replaced_including_zero():
-    from dataclasses import replace
-
     cfg = replace(
         config.smoke(),
         smooth_window_size=5,
@@ -128,3 +127,22 @@ def test_smoothing_parameters_can_be_replaced_including_zero():
     assert cfg.smooth_neigh_fraction == 0.3
     assert cfg.smooth_smoothness == 0
     assert cfg.smooth_per_tile is True
+
+
+def test_postprocessing_parameters_have_compatible_defaults():
+    cfg = config.smoke()
+
+    assert cfg.prior_tau is None
+    assert cfg.footprint_classes == ("Urban",)
+
+
+def test_postprocessing_parameters_can_be_replaced_including_zero_tau():
+    cfg = replace(
+        config.smoke(),
+        prior_tau=0.0,
+        footprint_classes=("Urban", "Sugarcane"),
+    )
+
+    assert cfg.prior_tau == 0.0
+    assert cfg.prior_tau is not None
+    assert cfg.footprint_classes == ("Urban", "Sugarcane")

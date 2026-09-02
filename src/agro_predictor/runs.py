@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from agro_predictor import class_catalog, config
+
+log = logging.getLogger(__name__)
 
 RESULT_TIF_PATTERN = re.compile(
     r"^TERRA_MODIS_(?P<tile>[^_]+)_(?P<start>[^_]+)_(?P<end>[^_]+)_"
@@ -111,6 +114,8 @@ def write_run_manifest(
     smooth_neigh_fraction: float | None = None,
     smooth_smoothness: float | None = None,
     smooth_per_tile: bool = False,
+    prior_tau: float | None = None,
+    footprint_classes: tuple[str, ...] = (),
 ) -> Path:
     """Write the classification run manifest and return its path."""
     manifest_path = Path(run_dir) / "run_labels.json"
@@ -128,6 +133,10 @@ def write_run_manifest(
         "smooth_smoothness": smooth_smoothness,
         "smooth_per_tile": smooth_per_tile,
     }
+    if prior_tau is not None:
+        manifest["prior_tau"] = prior_tau
+    if footprint_classes:
+        manifest["footprint_classes"] = list(footprint_classes)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest_path
 

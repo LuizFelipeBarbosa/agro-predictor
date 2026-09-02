@@ -1,3 +1,4 @@
+import json
 import sys
 from collections import Counter
 from dataclasses import replace
@@ -57,6 +58,54 @@ _install_fake_pysits()
 config = import_module("agro_predictor.config")
 pipeline = import_module("agro_predictor.pipeline")
 runs = import_module("agro_predictor.runs")
+
+
+def _stub_run_dependencies(monkeypatch):
+    cube = object()
+    samples = object()
+    model = object()
+    probabilities = object()
+    smoothed = object()
+    class_map = object()
+
+    monkeypatch.setattr(pipeline, "build_cube", lambda run_config: cube)
+    monkeypatch.setattr(pipeline, "load_labels", lambda: pd.DataFrame())
+    monkeypatch.setattr(
+        pipeline,
+        "_load_training_samples",
+        lambda run_config, run_cube, output_dir: samples,
+    )
+    monkeypatch.setattr(pipeline, "_maybe_rebalance", lambda value, run_config: value)
+    monkeypatch.setattr(pipeline, "_make_ml_method", lambda run_config: object())
+    monkeypatch.setattr(pipeline, "sits_train", lambda value, method: model)
+    monkeypatch.setattr(pipeline, "_save_rds", lambda value, path: None)
+    monkeypatch.setattr(pipeline, "load_roi", lambda roi: {"resolved": True})
+    monkeypatch.setattr(
+        pipeline,
+        "sits_classify",
+        lambda run_cube, **kwargs: probabilities,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_smooth_probabilities",
+        lambda value, run_config, output_dir: smoothed,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "sits_label_classification",
+        lambda value, **kwargs: class_map,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "sits_labels",
+        lambda value: ["Cerrado", "Forest", "Urban"],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_write_optional_review",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(pipeline, "_finalize", lambda *args, **kwargs: None)
 
 
 @pytest.mark.parametrize(
@@ -195,3 +244,74 @@ def test_class_counts_falls_back_to_the_r_instance():
         _instance = _FakeRInstance()
 
     assert pipeline._class_counts(_FakeSamples()) == Counter({"Soy": 2, "Pasture": 1})
+
+
+def test_state_run_applies_prior_before_footprints_and_records_tau(monkeypatch, tmp_path):
+    _stub_run_dependencies(monkeypatch)
+    monkeypatch.setattr(config, "OUTPUT_ROOT", tmp_path)
+    run_config = replace(
+        config.full_state("MS"),
+        name="state-prior-flow",
+        use_labels=False,
+        prior_tau=0.5,
+    )
+    prior = {"Cerrado": 0.2, "Forest": 0.7, "Urban": 0.1}
+    calls = []
+
+    def compute_state_prior(uf, year):
+        calls.append(("compute", uf, year))
+        return prior
+
+    def apply_class_prior(output_dir, *, prior, tau):
+        calls.append(("apply", output_dir, prior, tau))
+        return {"pixels_changed": 2}
+
+    def constrain_footprints(output_dir, *, classes, footprint_year):
+        calls.append(("footprints", output_dir, classes, footprint_year))
+        return {"Urban": {"reclassified_pixels": 1}}
+
+    monkeypatch.setattr(pipeline.postprocess, "compute_state_prior", compute_state_prior)
+    monkeypatch.setattr(pipeline.postprocess, "apply_class_prior", apply_class_prior)
+    monkeypatch.setattr(pipeline.postprocess, "constrain_footprints", constrain_footprints)
+
+    pipeline.run(run_config)
+
+    assert calls == [
+        ("compute", "MS", 2024),
+        ("apply", run_config.output_dir, prior, 0.5),
+        ("footprints", run_config.output_dir, run_config.footprint_classes, 2024),
+    ]
+    manifest = json.loads((run_config.output_dir / "run_labels.json").read_text(encoding="utf-8"))
+    assert manifest["prior_tau"] == 0.5
+
+
+def test_default_state_run_skips_prior_and_omits_postprocessing_manifest_fields(
+    monkeypatch,
+    tmp_path,
+):
+    _stub_run_dependencies(monkeypatch)
+    monkeypatch.setattr(config, "OUTPUT_ROOT", tmp_path)
+    run_config = replace(
+        config.full_state("MS"),
+        name="state-default-postprocessing",
+        use_labels=False,
+    )
+    calls = []
+
+    def unexpected_prior_call(*args, **kwargs):
+        pytest.fail("the class prior must not run when prior_tau is None")
+
+    def constrain_footprints(output_dir, *, classes, footprint_year):
+        calls.append((output_dir, classes, footprint_year))
+        return {"Urban": {"reclassified_pixels": 0}}
+
+    monkeypatch.setattr(pipeline.postprocess, "compute_state_prior", unexpected_prior_call)
+    monkeypatch.setattr(pipeline.postprocess, "apply_class_prior", unexpected_prior_call)
+    monkeypatch.setattr(pipeline.postprocess, "constrain_footprints", constrain_footprints)
+
+    pipeline.run(run_config)
+
+    assert calls == [(run_config.output_dir, ("Urban",), 2024)]
+    manifest = json.loads((run_config.output_dir / "run_labels.json").read_text(encoding="utf-8"))
+    assert "prior_tau" not in manifest
+    assert "footprint_classes" not in manifest
