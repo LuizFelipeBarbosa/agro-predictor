@@ -218,7 +218,7 @@ for UF in "${STATE_LIST[@]}"; do
   elif ! run_cmd "$log" uv run agro-predictor run \
     --preset full --state "$UF" --start "$START" --end "$END" \
     --no-labels --samples-csv "$train" --local-data \
-    --recipe "$RECIPE" --name "$run_name"; then
+    --recipe "$RECIPE" --smooth-per-tile --name "$run_name"; then
     note "$UF" run FAIL
     record_summary "$UF" run FAIL
     continue
