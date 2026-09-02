@@ -12,6 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
+from agro_predictor import config, mapbiomas
+from agro_predictor.runs import load_manifest
+
 MODEL_SERIES = {
     "soy": (
         "Soybean",
@@ -54,6 +57,16 @@ COMPARISONS = [
     ("pasture", "mapbiomas", ("Pasture", "BR"), "MapBiomas pasture"),
     ("cropland", "mapbiomas", ("Agriculture", "BR"), "MapBiomas agriculture"),
 ]
+
+_STATE_AREA_SERIES = ("soy", "sugarcane", "coffee", "rice", "pasture", "forest")
+_MAPBIOMAS_STATE_SERIES = {
+    "soy": "Soybean",
+    "sugarcane": "Sugarcane",
+    "coffee": "Coffee",
+    "rice": "Rice",
+    "pasture": "Pasture",
+    "forest": "Forest",
+}
 
 
 def _load_json(path: Path) -> dict:
@@ -193,10 +206,82 @@ def _load_holdouts(root: Path) -> dict[str, dict]:
         selected = {
             key: accuracy[key] for key in ("overall_accuracy", "kappa", "n_points", "points_csv")
         }
+        selected["design"] = accuracy.get("design")
+        selected["overall_accuracy_se"] = None
         if "area_weighted" in accuracy:
             selected["area_weighted"] = accuracy["area_weighted"]
+            selected["overall_accuracy_se"] = accuracy["area_weighted"].get("overall_accuracy_se")
+            if "area_estimates" in accuracy["area_weighted"]:
+                selected["area_estimates"] = accuracy["area_weighted"]["area_estimates"]
         holdouts[accuracy_path.parents[1].name] = selected
     return holdouts
+
+
+def _series_value(benchmark: dict, key: str, uf: str, year: int) -> float | None:
+    values = benchmark["series"].get(key, {}).get(uf, {})
+    value = values.get(str(year))
+    return None if value is None else float(value)
+
+
+def _load_state_areas(root: Path, benchmarks: dict, holdouts: dict[str, dict]) -> list[dict]:
+    rows = []
+    for run_name, accuracy in sorted(holdouts.items()):
+        area_estimates = accuracy.get("area_estimates")
+        if accuracy["design"] != "map-stratified" or not isinstance(area_estimates, dict):
+            continue
+
+        try:
+            manifest = load_manifest(root / "output" / run_name)
+        except RuntimeError:
+            continue
+        if manifest.end_date is None:
+            continue
+
+        uf = run_name.split("-", 1)[0].upper()
+        crop_year = config.crop_year_end(manifest.end_date)
+        mapbiomas_year = mapbiomas.stability_years_for(crop_year)[1]
+        for series_name in _STATE_AREA_SERIES:
+            classes_present = [
+                class_name
+                for class_name in MODEL_SERIES[series_name]
+                if class_name in area_estimates
+            ]
+            if not classes_present:
+                continue
+
+            conab_km2 = None
+            if series_name in {"soy", "sugarcane", "coffee", "rice"}:
+                conab_km2 = _series_value(benchmarks["conab"], series_name, uf, crop_year)
+            rows.append(
+                {
+                    "run": run_name,
+                    "uf": uf,
+                    "series": series_name,
+                    "crop_year_end": crop_year,
+                    "mapbiomas_year": mapbiomas_year,
+                    "estimated_km2": sum(
+                        float(area_estimates[class_name]["km2"]) for class_name in classes_present
+                    ),
+                    "ci95_km2": math.sqrt(
+                        sum(
+                            float(area_estimates[class_name]["ci95_km2"]) ** 2
+                            for class_name in classes_present
+                        )
+                    ),
+                    "mapped_km2": sum(
+                        float(area_estimates[class_name]["mapped_km2"])
+                        for class_name in classes_present
+                    ),
+                    "conab_km2": conab_km2,
+                    "mapbiomas_km2": _series_value(
+                        benchmarks["mapbiomas"],
+                        _MAPBIOMAS_STATE_SERIES[series_name],
+                        uf,
+                        mapbiomas_year,
+                    ),
+                }
+            )
+    return rows
 
 
 def _counter_total(counter_json: Path) -> float:
@@ -259,12 +344,46 @@ def build_scorecard(root: Path) -> dict:
             )[:3]
         ],
     }
+    attribution_path = root / "data" / "timelapse" / "counter_attribution.json"
+    if attribution_path.is_file():
+        attribution_data = _load_json(attribution_path)
+        attribution_calendar = {
+            int(year): float(value) for year, value in attribution_data["by_calendar_year"].items()
+        }
+        attribution_prodes = {
+            int(year): float(value) for year, value in attribution_data["by_prodes_year"].items()
+        }
+        counter["attribution"] = {
+            "present": True,
+            "annual_r_prodes": compare(attribution_prodes, official_prodes)["r"],
+            "annual_r_calendar": compare(attribution_calendar, official_prodes)["r"],
+            "drought_excess": {
+                str(year): _drought_excess(attribution_calendar, year) for year in (2016, 2025)
+            },
+            "top3_years": [
+                [year, increment]
+                for year, increment in sorted(
+                    attribution_calendar.items(), key=lambda item: item[1], reverse=True
+                )[:3]
+            ],
+        }
+        counter["masked"] = attribution_data["masked"]
+    else:
+        counter["attribution"] = {"present": False}
+        counter["masked"] = None
+
+    legacy_counter_path = root / "data" / "timelapse" / "counter_legacy_unmasked.json"
+    counter["legacy_total"] = (
+        _counter_total(legacy_counter_path) if legacy_counter_path.is_file() else None
+    )
+    holdouts = _load_holdouts(root)
     return {
         "generated_on": datetime.now(tz=UTC).date().isoformat(),
         "label": _git_label(root),
         "crops": crops,
         "counter": counter,
-        "holdouts": _load_holdouts(root),
+        "holdouts": holdouts,
+        "state_areas": _load_state_areas(root, benchmarks, holdouts),
     }
 
 
@@ -273,12 +392,15 @@ _COUNTER_GATE_CHECKS = {
     "total_vs_prodes_min",
     "total_vs_prodes_max",
     "annual_r_prodes_min",
+    "attribution_annual_r_prodes_min",
+    "attribution_drought_excess_max",
     "drought_excess_max",
 }
+_STATE_AREA_GATE_CHECKS = {"ci_covers_reference_min_fraction"}
 
 
 def _reject_unknown_keys(mapping: dict, allowed: set[str], location: str) -> None:
-    unknown = set(mapping) - allowed
+    unknown = {key for key in mapping if not key.startswith("_")} - allowed
     if unknown:
         keys = ", ".join(repr(key) for key in sorted(unknown))
         raise ValueError(f"unrecognized gate key at {location}: {keys}")
@@ -302,16 +424,20 @@ def _maximum_failure(name: str, value: float | None, maximum: float) -> str | No
 
 def check_gates(scorecard: dict, gates: dict) -> list[str]:
     """Return human-readable failures after validating and applying scorecard gates."""
-    _reject_unknown_keys(gates, {"crops", "counter"}, "top level")
+    _reject_unknown_keys(gates, {"crops", "counter", "state_areas"}, "top level")
     failures = []
 
     crop_gates = gates.get("crops", {})
     for crop_key, gate in crop_gates.items():
+        if crop_key.startswith("_"):
+            continue
         if crop_key not in scorecard["crops"]:
             raise ValueError(f"unrecognized crop gate key: {crop_key!r}")
         _reject_unknown_keys(gate, _CROP_GATE_CHECKS, f"crops.{crop_key}")
         result = scorecard["crops"][crop_key]
         for gate_key, threshold in gate.items():
+            if gate_key.startswith("_"):
+                continue
             metric, direction = gate_key.rsplit("_", 1)
             if direction == "min":
                 failure = _minimum_failure(f"{crop_key} {metric}", result[metric], float(threshold))
@@ -324,6 +450,8 @@ def check_gates(scorecard: dict, gates: dict) -> list[str]:
     _reject_unknown_keys(counter_gates, _COUNTER_GATE_CHECKS, "counter")
     counter = scorecard["counter"]
     for gate_key, threshold_value in counter_gates.items():
+        if gate_key.startswith("_"):
+            continue
         threshold = float(threshold_value)
         if gate_key == "annual_r_prodes_min":
             failure = _minimum_failure(
@@ -336,6 +464,22 @@ def check_gates(scorecard: dict, gates: dict) -> list[str]:
                 failure = _maximum_failure(f"counter drought_excess.{year}", value, threshold)
                 if failure:
                     failures.append(failure)
+        elif gate_key == "attribution_annual_r_prodes_min":
+            failure = _minimum_failure(
+                "counter attribution.annual_r_prodes",
+                counter.get("attribution", {}).get("annual_r_prodes"),
+                threshold,
+            )
+            if failure:
+                failures.append(failure)
+        elif gate_key == "attribution_drought_excess_max":
+            drought_excess = counter.get("attribution", {}).get("drought_excess", {})
+            for year, value in drought_excess.items():
+                failure = _maximum_failure(
+                    f"counter attribution.drought_excess.{year}", value, threshold
+                )
+                if failure:
+                    failures.append(failure)
         else:
             metric, direction = gate_key.rsplit("_", 1)
             if direction == "min":
@@ -344,11 +488,71 @@ def check_gates(scorecard: dict, gates: dict) -> list[str]:
                 failure = _maximum_failure(f"counter {metric}", counter[metric], threshold)
             if failure:
                 failures.append(failure)
+
+    state_area_gates = gates.get("state_areas", {})
+    for series_name, gate in state_area_gates.items():
+        if series_name.startswith("_"):
+            continue
+        if series_name not in _STATE_AREA_SERIES:
+            raise ValueError(f"unrecognized state_areas gate key: {series_name!r}")
+        _reject_unknown_keys(gate, _STATE_AREA_GATE_CHECKS, f"state_areas.{series_name}")
+        reference_rows = [
+            row
+            for row in scorecard.get("state_areas", [])
+            if row["series"] == series_name and row["mapbiomas_km2"] is not None
+        ]
+        coverage_fraction = None
+        if reference_rows:
+            covered = sum(
+                row["estimated_km2"] - row["ci95_km2"]
+                <= row["mapbiomas_km2"]
+                <= row["estimated_km2"] + row["ci95_km2"]
+                for row in reference_rows
+            )
+            coverage_fraction = float(covered / len(reference_rows))
+        for gate_key, threshold_value in gate.items():
+            if gate_key.startswith("_"):
+                continue
+            failure = _minimum_failure(
+                f"state_areas.{series_name} ci_covers_reference_fraction",
+                coverage_fraction,
+                float(threshold_value),
+            )
+            if failure:
+                failures.append(failure)
     return failures
 
 
 def _format_number(value: float | None, digits: int = 3) -> str:
     return "—" if value is None else f"{value:.{digits}f}"
+
+
+def _format_boolean(value: bool | None) -> str:
+    if value is None:
+        return "n/a"
+    return "yes" if value else "no"
+
+
+def _format_top_years(top_years: list[list[float]]) -> str:
+    if not top_years:
+        return "—"
+    return ", ".join(f"{year} ({increment:,.1f} km²)" for year, increment in top_years)
+
+
+def _format_area(value: float | None, *, include_unit: bool = False) -> str:
+    if value is None:
+        return _format_number(value, 1)
+    formatted = f"{value:,.1f}"
+    return f"{formatted} km²" if include_unit else formatted
+
+
+def _format_state_area_row(row: dict) -> str:
+    return (
+        f"| {row['run']} | {row['uf']} | {row['series']} | {row['crop_year_end']} | "
+        f"{row['mapbiomas_year']} | {_format_area(row['estimated_km2'])} ± "
+        f"{_format_area(row['ci95_km2'])} | {_format_area(row['mapped_km2'])} | "
+        f"{_format_area(row['conab_km2'])} | {_format_area(row['mapbiomas_km2'])} |"
+    )
 
 
 def _render_markdown(scorecard: dict) -> str:
@@ -373,9 +577,8 @@ def _render_markdown(scorecard: dict) -> str:
         )
 
     counter = scorecard["counter"]
-    top_years = ", ".join(
-        f"{year} ({increment:,.1f} km²)" for year, increment in counter["top3_years"]
-    )
+    attribution = counter["attribution"]
+    attribution_drought = attribution.get("drought_excess", {})
     lines.extend(
         [
             "",
@@ -389,11 +592,46 @@ def _render_markdown(scorecard: dict) -> str:
             f"| Annual r (PRODES Aug–Jul) | {_format_number(counter['annual_r']['prodes'])} |",
             f"| Drought excess 2016 | {counter['drought_excess']['2016']:.3f} |",
             f"| Drought excess 2025 | {counter['drought_excess']['2025']:.3f} |",
-            f"| Top 3 calendar years | {top_years} |",
+            f"| Top 3 calendar years | {_format_top_years(counter['top3_years'])} |",
+            f"| Attribution present | {_format_boolean(attribution['present'])} |",
+            (
+                "| Annual r (attribution, PRODES-year) | "
+                f"{_format_number(attribution.get('annual_r_prodes'))} |"
+            ),
+            (
+                "| Annual r (attribution, calendar-year) | "
+                f"{_format_number(attribution.get('annual_r_calendar'))} |"
+            ),
+            (
+                "| Drought excess 2016 (attribution) | "
+                f"{_format_number(attribution_drought.get('2016'))} |"
+            ),
+            (
+                "| Drought excess 2025 (attribution) | "
+                f"{_format_number(attribution_drought.get('2025'))} |"
+            ),
+            f"| Top 3 attribution years | {_format_top_years(attribution.get('top3_years', []))} |",
+            f"| Masked | {_format_boolean(counter['masked'])} |",
+            f"| Legacy total | {_format_area(counter['legacy_total'], include_unit=True)} |",
             "",
             f"Holdout runs: {len(scorecard['holdouts'])}",
         ]
     )
+    if scorecard["state_areas"]:
+        lines.extend(
+            [
+                "",
+                "## State area cross-check",
+                "",
+                (
+                    "| Run | UF | Series | Crop year end | MapBiomas year | "
+                    "Estimated km² (± CI95) | Mapped km² | CONAB km² | MapBiomas km² |"
+                ),
+                "|---|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for row in scorecard["state_areas"]:
+            lines.append(_format_state_area_row(row))
     return "\n".join(lines) + "\n"
 
 

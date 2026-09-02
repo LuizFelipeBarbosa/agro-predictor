@@ -101,6 +101,85 @@ def _write_synthetic_repo(root: Path) -> None:
     )
 
 
+def _write_attribution_and_legacy_counters(root: Path) -> None:
+    annual = {str(year): float(year - 2010) for year in range(2013, 2026)}
+    _write_json(
+        root / "data" / "timelapse" / "counter_attribution.json",
+        {
+            "label": "Attributed loss",
+            "unit": "km2",
+            "pixel_area_km2": 1.0,
+            "masked": True,
+            "by_month": {},
+            "by_calendar_year": annual,
+            "by_prodes_year": {year: value * 2 for year, value in annual.items()},
+        },
+    )
+    _write_json(
+        root / "data" / "timelapse" / "counter_legacy_unmasked.json",
+        {
+            "label": "Legacy loss",
+            "unit": "km2",
+            "values": {"2024-12": 7.0, "2025-01": 9.0},
+        },
+    )
+
+
+def _write_state_area_run(root: Path) -> None:
+    run_dir = root / "output" / "ms-2025-2026"
+    _write_json(
+        run_dir / "run_labels.json",
+        {
+            "labels": [
+                "Soybean",
+                "Soy_Corn",
+                "Sugarcane",
+                "Coffee",
+                "Rice",
+                "Pasture",
+                "Forest",
+            ],
+            "version": "synthetic-v1",
+            "start_date": "2025-08-01",
+            "end_date": "2026-07-31",
+        },
+    )
+    area_estimates = {
+        "Soybean": {"km2": 100.0, "ci95_km2": 3.0, "mapped_km2": 90.0},
+        "Soy_Corn": {"km2": 20.0, "ci95_km2": 4.0, "mapped_km2": 25.0},
+        "Sugarcane": {"km2": 30.0, "ci95_km2": 2.0, "mapped_km2": 28.0},
+        "Coffee": {"km2": 10.0, "ci95_km2": 1.0, "mapped_km2": 9.0},
+        "Rice": {"km2": 12.0, "ci95_km2": 2.0, "mapped_km2": 11.0},
+        "Pasture": {"km2": 60.0, "ci95_km2": 5.0, "mapped_km2": 55.0},
+        "Forest": {"km2": 50.0, "ci95_km2": 10.0, "mapped_km2": 45.0},
+    }
+    _write_json(
+        run_dir / "validation" / "accuracy.json",
+        {
+            "overall_accuracy": 0.8,
+            "kappa": 0.7,
+            "n_points": 50,
+            "points_csv": "state-points.csv",
+            "design": "map-stratified",
+            "area_weighted": {
+                "overall_accuracy": 0.75,
+                "overall_accuracy_se": 0.02,
+                "area_estimates": area_estimates,
+            },
+        },
+    )
+
+    conab_path = root / "benchmarks" / "conab_state_series.json"
+    conab = json.loads(conab_path.read_text(encoding="utf-8"))
+    conab["series"]["soy"]["MS"] = {"2026": 122.0}
+    _write_json(conab_path, conab)
+
+    mapbiomas_path = root / "benchmarks" / "mapbiomas_state_series.json"
+    mapbiomas = json.loads(mapbiomas_path.read_text(encoding="utf-8"))
+    mapbiomas["series"]["Soybean"]["MS"] = {"2024": 130.0}
+    _write_json(mapbiomas_path, mapbiomas)
+
+
 def test_load_model_series_sums_soy_rotations_and_ignores_non_year_entries(tmp_path):
     year_sweep = tmp_path / "year-sweep"
     _write_year_sweep(year_sweep)
@@ -237,6 +316,123 @@ def test_check_gates_rejects_unknown_keys():
         score_ground_truth.check_gates(_gate_scorecard(), {"counter": {"mystery": 1.0}})
 
 
+def test_build_scorecard_scores_attribution_and_legacy_counter(tmp_path):
+    _write_synthetic_repo(tmp_path)
+    _write_attribution_and_legacy_counters(tmp_path)
+
+    scorecard = score_ground_truth.build_scorecard(tmp_path)
+    attribution = scorecard["counter"]["attribution"]
+
+    assert attribution["present"] is True
+    assert attribution["annual_r_prodes"] == pytest.approx(1.0)
+    assert attribution["annual_r_calendar"] == pytest.approx(1.0)
+    assert attribution["drought_excess"] == {
+        "2016": pytest.approx(1.0),
+        "2025": pytest.approx(15.0 / 13.5),
+    }
+    assert attribution["top3_years"] == [[2025, 15.0], [2024, 14.0], [2023, 13.0]]
+    assert scorecard["counter"]["masked"] is True
+    assert scorecard["counter"]["legacy_total"] == 9.0
+
+    passing = {
+        "counter": {
+            "attribution_annual_r_prodes_min": 0.99,
+            "attribution_drought_excess_max": 1.2,
+        }
+    }
+    assert score_ground_truth.check_gates(scorecard, passing) == []
+
+    failures = score_ground_truth.check_gates(
+        scorecard, {"counter": {"attribution_drought_excess_max": 1.05}}
+    )
+    assert len(failures) == 1
+    assert "attribution.drought_excess.2025" in failures[0]
+
+
+def test_build_scorecard_surfaces_state_area_estimates_and_gates(tmp_path):
+    _write_synthetic_repo(tmp_path)
+    _write_state_area_run(tmp_path)
+
+    scorecard = score_ground_truth.build_scorecard(tmp_path)
+    state_rows = [row for row in scorecard["state_areas"] if row["run"] == "ms-2025-2026"]
+
+    assert [row["series"] for row in state_rows] == [
+        "soy",
+        "sugarcane",
+        "coffee",
+        "rice",
+        "pasture",
+        "forest",
+    ]
+    soy = state_rows[0]
+    assert soy == {
+        "run": "ms-2025-2026",
+        "uf": "MS",
+        "series": "soy",
+        "crop_year_end": 2026,
+        "mapbiomas_year": 2024,
+        "estimated_km2": 120.0,
+        "ci95_km2": 5.0,
+        "mapped_km2": 115.0,
+        "conab_km2": 122.0,
+        "mapbiomas_km2": 130.0,
+    }
+    forest = state_rows[-1]
+    assert forest["conab_km2"] is None
+    assert forest["mapbiomas_km2"] is None
+    assert scorecard["holdouts"]["ms-2025-2026"]["design"] == "map-stratified"
+    assert scorecard["holdouts"]["ms-2025-2026"]["overall_accuracy_se"] == 0.02
+    assert scorecard["holdouts"]["ms-2025-2026"]["area_estimates"]["Soybean"] == {
+        "km2": 100.0,
+        "ci95_km2": 3.0,
+        "mapped_km2": 90.0,
+    }
+    assert "## State area cross-check" in score_ground_truth._render_markdown(scorecard)
+
+    assert (
+        score_ground_truth.check_gates(
+            scorecard, {"state_areas": {"soy": {"ci_covers_reference_min_fraction": 0.0}}}
+        )
+        == []
+    )
+    failures = score_ground_truth.check_gates(
+        scorecard, {"state_areas": {"soy": {"ci_covers_reference_min_fraction": 0.5}}}
+    )
+    assert len(failures) == 1
+    assert "state_areas.soy ci_covers_reference_fraction" in failures[0]
+
+    with pytest.raises(ValueError, match="mystery"):
+        score_ground_truth.check_gates(
+            scorecard,
+            {"state_areas": {"mystery": {"ci_covers_reference_min_fraction": 0.5}}},
+        )
+
+
+def test_check_gates_ignores_metadata_notes():
+    scorecard = _gate_scorecard()
+    scorecard["state_areas"] = [
+        {
+            "series": "soy",
+            "estimated_km2": 10.0,
+            "ci95_km2": 1.0,
+            "mapbiomas_km2": 10.5,
+        }
+    ]
+    gates = {
+        "_note": "top-level metadata",
+        "counter": {"_note": "counter metadata", "total_vs_prodes_min": 1.0},
+        "state_areas": {
+            "_note": "section metadata",
+            "soy": {
+                "_note": "series metadata",
+                "ci_covers_reference_min_fraction": 1.0,
+            },
+        },
+    }
+
+    assert score_ground_truth.check_gates(scorecard, gates) == []
+
+
 def test_main_writes_outputs_and_returns_gate_statuses(tmp_path, capsys):
     _write_synthetic_repo(tmp_path)
     strict_gates = tmp_path / "strict.json"
@@ -267,3 +463,11 @@ def test_main_writes_outputs_and_returns_gate_statuses(tmp_path, capsys):
     written = json.loads(json_files[0].read_text(encoding="utf-8"))
     assert written["label"] == "synthetic"
     assert written["holdouts"]["example-run"]["area_weighted"] == {"overall_accuracy": 0.75}
+    assert written["holdouts"]["example-run"]["design"] is None
+    assert written["holdouts"]["example-run"]["overall_accuracy_se"] is None
+    assert "area_estimates" not in written["holdouts"]["example-run"]
+    assert written["counter"]["attribution"] == {"present": False}
+    assert written["counter"]["masked"] is None
+    assert written["counter"]["legacy_total"] is None
+    assert written["state_areas"] == []
+    assert "## State area cross-check" not in markdown_files[0].read_text(encoding="utf-8")
