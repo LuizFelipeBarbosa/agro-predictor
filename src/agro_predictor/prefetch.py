@@ -174,6 +174,17 @@ def _destination_path(asset: dict, dest_root: Path) -> Path:
     return dest_root / (f"TERRA_MODIS_{asset['tile']}_{asset['band']}_{asset['date']}.tif")
 
 
+def missing_assets(cfg: RunConfig) -> tuple[list[dict], list[Path]]:
+    """ROI-filtered required assets for a run, and the cache paths still missing on disk."""
+    assets = filter_assets_to_roi(list_run_assets(cfg), cfg.roi)
+    missing = [
+        _destination_path(asset, DEFAULT_CACHE_DIR)
+        for asset in assets
+        if not _destination_path(asset, DEFAULT_CACHE_DIR).exists()
+    ]
+    return assets, missing
+
+
 def _is_cached(asset: dict, destination: Path) -> bool:
     if not destination.exists():
         return False

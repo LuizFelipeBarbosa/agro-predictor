@@ -1,10 +1,14 @@
 import argparse
+import os
+import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
-from agro_predictor.__main__ import _parse_args, _parse_extra_bbox
+from agro_predictor import config
+from agro_predictor.__main__ import _apply_overrides, _parse_args, _parse_extra_bbox, main
 
 
 def test_constrain_urban_options_parse(monkeypatch):
@@ -207,3 +211,68 @@ def test_run_smoothing_per_tile_survives_override_filter(monkeypatch):
     overrides = _smoothing_overrides(args)
 
     assert overrides["smooth_per_tile"] is True
+
+
+def test_apply_overrides_keeps_zero_and_skips_none():
+    original = config.smoke()
+    args = argparse.Namespace(num_trees=0, multicores=0, bands=None)
+
+    updated = _apply_overrides(original, args, ("num_trees", "multicores", "bands"))
+
+    assert updated.num_trees == 0
+    assert updated.multicores == 0
+    assert updated.bands == original.bands
+
+
+def test_run_dispatch_applies_zero_and_smoothing_overrides(monkeypatch):
+    recorded = []
+    pipeline = types.ModuleType("agro_predictor.pipeline")
+    pipeline.run = recorded.append
+    monkeypatch.setitem(sys.modules, "agro_predictor.pipeline", pipeline)
+
+    result = main(["run", "--preset", "smoke", "--num-trees", "0", "--smooth-window-size", "5"])
+
+    assert result == 0
+    assert recorded[0].num_trees == 0
+    assert recorded[0].smooth_window_size == 5
+
+
+def test_validate_dispatch_applies_zero_override(monkeypatch):
+    recorded = []
+    pipeline = types.ModuleType("agro_predictor.pipeline")
+
+    def validate(cfg, *, holdout_csv):
+        recorded.append((cfg, holdout_csv))
+
+    pipeline.validate = validate
+    monkeypatch.setitem(sys.modules, "agro_predictor.pipeline", pipeline)
+
+    result = main(["validate", "--preset", "smoke", "--num-trees", "0"])
+
+    assert result == 0
+    assert recorded[0][0].num_trees == 0
+    assert recorded[0][1] is None
+
+
+@pytest.mark.subprocess
+def test_build_parser_does_not_import_heavy_modules():
+    code = """
+import sys
+from agro_predictor.__main__ import _build_parser
+_build_parser()
+heavy = {'geopandas', 'rasterio', 'pandas', 'PIL', 'shapely'}
+assert not heavy & set(sys.modules), sorted(heavy & set(sys.modules))
+"""
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr

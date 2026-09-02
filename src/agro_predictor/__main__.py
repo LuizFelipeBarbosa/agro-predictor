@@ -7,272 +7,247 @@ tests) work before R is installed.
 
 import argparse
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+from agro_predictor import config
 
-def main() -> int:
-    args = _parse_args()
+_OVERRIDE_ARG_NAMES = {"start_date": "start", "end_date": "end", "memsize_gb": "memsize"}
 
-    if args.command == "check":
-        from agro_predictor.checkup import check_setup
 
-        return 0 if check_setup() else 1
-
-    if args.command == "labels":
-        return _labels_command(args)
-
-    if args.command == "labeler":
-        return _labeler_command(args)
-
-    if args.command == "timelapse":
-        from agro_predictor.timelapse import cli
-
-        return cli.handle(args)
-
-    if args.command == "fetch-roi":
-        from agro_predictor.roi import describe_boundary
-
-        describe_boundary(args.state)
-        return 0
-
-    if args.command == "samples-info":
-        from agro_predictor.samples import describe_samples
-
-        describe_samples()
-        return 0
-
-    if args.command == "split-samples":
-        import pandas as pd
-
-        frame = pd.read_csv(args.csv_path)
-        _write_sample_split(
-            frame,
-            args.csv_path,
-            holdout_fraction=args.holdout_fraction,
-            cell_deg=args.cell_deg,
-            seed=args.seed,
-        )
-        return 0
-
-    if args.command == "validate":
-        from agro_predictor import config
-        from agro_predictor.pipeline import validate
-
-        if args.preset == "smoke":
-            cfg = config.smoke()
-        else:
-            cfg = config.full_state(
-                args.state,
-                start_date=args.start or config.CROP_YEAR_START,
-                end_date=args.end or config.CROP_YEAR_END,
-            )
-        overrides = {
-            "start_date": args.start,
-            "end_date": args.end,
-            "bands": args.bands,
-            "multicores": args.multicores,
-            "num_trees": args.num_trees,
-            "mtry": args.mtry,
-            "rebalance": args.rebalance,
-        }
-        cfg = replace(cfg, **{key: value for key, value in overrides.items() if value})
-        cfg = replace(cfg, use_labels=not args.no_labels)
-        if args.samples_csv:
-            cfg = replace(cfg, samples_csv=Path(args.samples_csv))
-        if args.human_labels_csv:
-            cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
-
-        if args.local_data:
-            from agro_predictor import prefetch
-
-            assets = prefetch.filter_assets_to_roi(prefetch.list_run_assets(cfg), cfg.roi)
-            missing = [
-                prefetch._destination_path(asset, prefetch.DEFAULT_CACHE_DIR)
-                for asset in assets
-                if not prefetch._destination_path(asset, prefetch.DEFAULT_CACHE_DIR).exists()
-            ]
-            if missing:
-                command = (
-                    "agro-predictor prefetch "
-                    f"--preset {args.preset} --state {args.state} "
-                    f"--start {cfg.start_date} --end {cfg.end_date} "
-                    f"--bands {','.join(cfg.bands)}"
-                )
-                print(
-                    f"Local cache is missing {len(missing)} of {len(assets)} "
-                    "required files. Run this first:\n"
-                    f"  {command}"
-                )
-                return 1
-            cfg = replace(
-                cfg,
-                local_data_dir=prefetch.DEFAULT_CACHE_DIR,
-                local_tiles=tuple(sorted({asset["tile"] for asset in assets})),
-            )
-
-        validate(cfg, holdout_csv=args.holdout_csv)
-        return 0
-
-    if args.command == "make-samples":
-        from agro_predictor import config
-        from agro_predictor.mapbiomas import sample_state, stability_years_for
-
-        start = args.start or config.CROP_YEAR_START
-        end = args.end or config.CROP_YEAR_END
-        crop_year_end = config.crop_year_end(end)
-        frame = sample_state(
+def _base_config(args: argparse.Namespace) -> config.RunConfig:
+    if args.preset == "smoke":
+        cfg = config.smoke()
+    else:
+        cfg = config.full_state(
             args.state,
-            start,
-            end,
-            per_class=args.per_class,
-            extra_regions=tuple(args.extra_bbox or ()),
-            stability_years=stability_years_for(crop_year_end),
+            start_date=args.start or config.CROP_YEAR_START,
+            end_date=args.end or config.CROP_YEAR_END,
         )
-        if frame.empty:
-            print("No usable samples found; try more windows or a larger per-class quota.")
-            return 1
-        dest = config.LABELS_DIR / f"mapbiomas_{args.state.lower()}_{start}_{end}.csv"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        frame.to_csv(dest, index=False)
-        print(f"Wrote {len(frame)} samples: {dest}")
-        train_path, _ = _write_sample_split(frame, dest)
+    return cfg
+
+
+def _apply_overrides(
+    cfg: config.RunConfig, args: argparse.Namespace, fields: tuple[str, ...]
+) -> config.RunConfig:
+    overrides = {}
+    for field in fields:
+        value = getattr(args, _OVERRIDE_ARG_NAMES.get(field, field))
+        if value is not None:
+            overrides[field] = value
+    return replace(cfg, **overrides)
+
+
+def _require_local_cache(
+    cfg: config.RunConfig, args: argparse.Namespace
+) -> config.RunConfig | None:
+    from agro_predictor import prefetch
+
+    assets, missing = prefetch.missing_assets(cfg)
+    if missing:
+        command = (
+            "agro-predictor prefetch "
+            f"--preset {args.preset} --state {args.state} "
+            f"--start {cfg.start_date} --end {cfg.end_date} "
+            f"--bands {','.join(cfg.bands)}"
+        )
         print(
-            f"Suggested: uv run agro-predictor run --preset full --state {args.state} "
-            f"--samples-csv {train_path}"
+            f"Local cache is missing {len(missing)} of {len(assets)} "
+            "required files. Run this first:\n"
+            f"  {command}"
         )
-        return 0
+        return None
+    return replace(
+        cfg,
+        local_data_dir=prefetch.DEFAULT_CACHE_DIR,
+        local_tiles=tuple(sorted({asset["tile"] for asset in assets})),
+    )
 
-    if args.command == "areas":
-        from agro_predictor import areas, config
 
-        if args.dir is not None:
-            run_dir = args.dir
-        elif args.preset == "smoke":
-            run_dir = config.smoke().output_dir
-        else:
-            run_dir = config.full_state(args.state).output_dir
-        areas.compute_run_areas(
-            run_dir,
-            state=args.state,
-            clip=not args.no_clip,
-            benchmark=args.compare,
-        )
-        return 0
+def _cmd_check(args: argparse.Namespace) -> int:
+    from agro_predictor.checkup import check_setup
 
-    if args.command == "validate-map":
-        from agro_predictor import validation
+    return 0 if check_setup() else 1
 
-        validation.validate_map(
-            run_dir=Path(args.dir),
-            points_csv=Path(args.points),
-            state=args.state,
-        )
-        return 0
 
-    if args.command == "constrain-urban":
-        from agro_predictor import postprocess
+def _cmd_timelapse(args: argparse.Namespace) -> int:
+    from agro_predictor.timelapse import cli
 
-        footprint_year = postprocess._load_end_year(args.dir)
-        stats = postprocess.constrain_urban(
-            args.dir,
-            max_distance_m=args.max_distance_m,
-            footprint_year=footprint_year,
-        )
-        print(f"Reclassified {stats['reclassified_pixels']} pixel(s)")
-        print("Re-run 'areas' and 'validate-map' for this run to refresh downstream stats.")
-        return 0
+    return cli.handle(args)
 
-    if args.command == "prefetch":
-        from agro_predictor import config, prefetch
 
-        if args.preset == "smoke":
-            cfg = config.smoke()
-        else:
-            cfg = config.full_state(
-                args.state,
-                start_date=args.start or config.CROP_YEAR_START,
-                end_date=args.end or config.CROP_YEAR_END,
-            )
-        date_overrides = {
-            "start_date": args.start,
-            "end_date": args.end,
-            "bands": args.bands,
-        }
-        cfg = replace(
-            cfg,
-            **{key: value for key, value in date_overrides.items() if value},
-        )
-        cache_dir = prefetch.prefetch_run(cfg)
-        tif_count = sum(1 for _ in cache_dir.glob("*.tif"))
-        print(f"Cache directory: {cache_dir}")
-        print(f"GeoTIFF files: {tif_count}")
-        return 0
+def _cmd_fetch_roi(args: argparse.Namespace) -> int:
+    from agro_predictor.roi import describe_boundary
 
-    if args.command == "run":
-        from agro_predictor import config
+    describe_boundary(args.state)
+    return 0
 
-        if args.preset == "smoke":
-            cfg = config.smoke()
-        else:
-            cfg = config.full_state(
-                args.state,
-                start_date=args.start or config.CROP_YEAR_START,
-                end_date=args.end or config.CROP_YEAR_END,
-            )
-        overrides = {
-            "name": args.name,
-            "start_date": args.start,
-            "end_date": args.end,
-            "memsize_gb": args.memsize,
-            "multicores": args.multicores,
-            "bands": args.bands,
-            "num_trees": args.num_trees,
-            "mtry": args.mtry,
-            "rebalance": args.rebalance,
-        }
-        cfg = replace(cfg, **{key: value for key, value in overrides.items() if value})
-        cfg = replace(cfg, **_smoothing_overrides(args))
-        cfg = replace(cfg, use_labels=not args.no_labels)
-        if args.samples_csv:
-            cfg = replace(cfg, samples_csv=Path(args.samples_csv))
-        if args.human_labels_csv:
-            cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
 
-        if args.local_data:
-            from agro_predictor import prefetch
+def _cmd_samples_info(args: argparse.Namespace) -> int:
+    from agro_predictor.samples import describe_samples
 
-            assets = prefetch.filter_assets_to_roi(prefetch.list_run_assets(cfg), cfg.roi)
-            missing = [
-                prefetch._destination_path(asset, prefetch.DEFAULT_CACHE_DIR)
-                for asset in assets
-                if not prefetch._destination_path(asset, prefetch.DEFAULT_CACHE_DIR).exists()
-            ]
-            if missing:
-                command = (
-                    "agro-predictor prefetch "
-                    f"--preset {args.preset} --state {args.state} "
-                    f"--start {cfg.start_date} --end {cfg.end_date} "
-                    f"--bands {','.join(cfg.bands)}"
-                )
-                print(
-                    f"Local cache is missing {len(missing)} of {len(assets)} "
-                    "required files. Run this first:\n"
-                    f"  {command}"
-                )
-                return 1
-            cfg = replace(
-                cfg,
-                local_data_dir=prefetch.DEFAULT_CACHE_DIR,
-                local_tiles=tuple(sorted({asset["tile"] for asset in assets})),
-            )
+    describe_samples()
+    return 0
 
-        from agro_predictor.pipeline import run
 
-        run(cfg)
-        return 0
+def _cmd_split_samples(args: argparse.Namespace) -> int:
+    import pandas as pd
 
-    raise AssertionError(f"unhandled command: {args.command}")
+    frame = pd.read_csv(args.csv_path)
+    _write_sample_split(
+        frame,
+        args.csv_path,
+        holdout_fraction=args.holdout_fraction,
+        cell_deg=args.cell_deg,
+        seed=args.seed,
+    )
+    return 0
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    from agro_predictor.pipeline import validate
+
+    cfg = _base_config(args)
+    cfg = _apply_overrides(
+        cfg,
+        args,
+        ("start_date", "end_date", "bands", "multicores", "num_trees", "mtry", "rebalance"),
+    )
+    cfg = replace(cfg, use_labels=not args.no_labels)
+    if args.samples_csv:
+        cfg = replace(cfg, samples_csv=Path(args.samples_csv))
+    if args.human_labels_csv:
+        cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
+
+    if args.local_data:
+        cfg = _require_local_cache(cfg, args)
+        if cfg is None:
+            return 1
+
+    validate(cfg, holdout_csv=args.holdout_csv)
+    return 0
+
+
+def _cmd_make_samples(args: argparse.Namespace) -> int:
+    from agro_predictor.mapbiomas import sample_state, stability_years_for
+
+    start = args.start or config.CROP_YEAR_START
+    end = args.end or config.CROP_YEAR_END
+    crop_year_end = config.crop_year_end(end)
+    frame = sample_state(
+        args.state,
+        start,
+        end,
+        per_class=args.per_class,
+        extra_regions=tuple(args.extra_bbox or ()),
+        stability_years=stability_years_for(crop_year_end),
+    )
+    if frame.empty:
+        print("No usable samples found; try more windows or a larger per-class quota.")
+        return 1
+    dest = config.LABELS_DIR / f"mapbiomas_{args.state.lower()}_{start}_{end}.csv"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(dest, index=False)
+    print(f"Wrote {len(frame)} samples: {dest}")
+    train_path, _ = _write_sample_split(frame, dest)
+    print(
+        f"Suggested: uv run agro-predictor run --preset full --state {args.state} "
+        f"--samples-csv {train_path}"
+    )
+    return 0
+
+
+def _cmd_areas(args: argparse.Namespace) -> int:
+    from agro_predictor import areas
+
+    if args.dir is not None:
+        run_dir = args.dir
+    elif args.preset == "smoke":
+        run_dir = config.smoke().output_dir
+    else:
+        run_dir = config.full_state(args.state).output_dir
+    areas.compute_run_areas(
+        run_dir,
+        state=args.state,
+        clip=not args.no_clip,
+        benchmark=args.compare,
+    )
+    return 0
+
+
+def _cmd_validate_map(args: argparse.Namespace) -> int:
+    from agro_predictor import validation
+
+    validation.validate_map(
+        run_dir=Path(args.dir),
+        points_csv=Path(args.points),
+        state=args.state,
+    )
+    return 0
+
+
+def _cmd_constrain_urban(args: argparse.Namespace) -> int:
+    from agro_predictor import postprocess
+
+    footprint_year = postprocess._load_end_year(args.dir)
+    stats = postprocess.constrain_urban(
+        args.dir,
+        max_distance_m=args.max_distance_m,
+        footprint_year=footprint_year,
+    )
+    print(f"Reclassified {stats['reclassified_pixels']} pixel(s)")
+    print("Re-run 'areas' and 'validate-map' for this run to refresh downstream stats.")
+    return 0
+
+
+def _cmd_prefetch(args: argparse.Namespace) -> int:
+    from agro_predictor import prefetch
+
+    cfg = _apply_overrides(
+        _base_config(args),
+        args,
+        ("start_date", "end_date", "bands"),
+    )
+    cache_dir = prefetch.prefetch_run(cfg)
+    tif_count = sum(1 for _ in cache_dir.glob("*.tif"))
+    print(f"Cache directory: {cache_dir}")
+    print(f"GeoTIFF files: {tif_count}")
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    cfg = _apply_overrides(
+        _base_config(args),
+        args,
+        (
+            "name",
+            "start_date",
+            "end_date",
+            "memsize_gb",
+            "multicores",
+            "bands",
+            "num_trees",
+            "mtry",
+            "rebalance",
+        ),
+    )
+    cfg = replace(cfg, **_smoothing_overrides(args))
+    cfg = replace(cfg, use_labels=not args.no_labels)
+    if args.samples_csv:
+        cfg = replace(cfg, samples_csv=Path(args.samples_csv))
+    if args.human_labels_csv:
+        cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
+
+    if args.local_data:
+        cfg = _require_local_cache(cfg, args)
+        if cfg is None:
+            return 1
+
+    from agro_predictor.pipeline import run
+
+    run(cfg)
+    return 0
 
 
 def _write_sample_split(
@@ -611,7 +586,7 @@ def _parse_extra_bbox(value: str) -> tuple[float, float, float, float, int]:
     return lon_min, lat_min, lon_max, lat_max, windows
 
 
-def _parse_args() -> argparse.Namespace:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agro-predictor",
         description="Agriculture classification for Mato Grosso do Sul (sits/pysits + BDC)",
@@ -620,8 +595,7 @@ def _parse_args() -> argparse.Namespace:
 
     sub.add_parser("check", help="verify the R/sits/pysits/BDC setup")
 
-    from agro_predictor import areas as areas_module
-    from agro_predictor import config
+    from agro_predictor.benchmarks import BENCHMARKS
     from agro_predictor.timelapse import cli
 
     cli.register(sub)
@@ -785,7 +759,7 @@ def _parse_args() -> argparse.Namespace:
     )
     areas.add_argument(
         "--compare",
-        choices=list(areas_module.BENCHMARKS),
+        choices=list(BENCHMARKS),
         help="compare the modeled percentages with a named benchmark",
     )
 
@@ -869,8 +843,14 @@ def _parse_args() -> argparse.Namespace:
         help="classify from the prefetched local BDC cache",
     )
 
+    return parser
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = _build_parser()
+
     # Python 3.13 treats a comma-separated value starting with "-" as an option.
-    arguments = sys.argv[1:]
+    arguments = argv if argv is not None else sys.argv[1:]
     normalized_arguments = []
     index = 0
     while index < len(arguments):
@@ -888,6 +868,29 @@ def _parse_args() -> argparse.Namespace:
         index += 1
 
     return parser.parse_args(normalized_arguments)
+
+
+COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
+    "check": _cmd_check,
+    "labels": _labels_command,
+    "labeler": _labeler_command,
+    "timelapse": _cmd_timelapse,
+    "fetch-roi": _cmd_fetch_roi,
+    "samples-info": _cmd_samples_info,
+    "split-samples": _cmd_split_samples,
+    "validate": _cmd_validate,
+    "make-samples": _cmd_make_samples,
+    "areas": _cmd_areas,
+    "validate-map": _cmd_validate_map,
+    "constrain-urban": _cmd_constrain_urban,
+    "prefetch": _cmd_prefetch,
+    "run": _cmd_run,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    return COMMANDS[args.command](args)
 
 
 if __name__ == "__main__":

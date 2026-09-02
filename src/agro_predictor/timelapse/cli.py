@@ -1,27 +1,24 @@
 """Argparse registration and dispatch for timelapse commands."""
 
 import argparse
+import importlib
 import json
 from datetime import date
 from pathlib import Path
 
-import rasterio
-
 from agro_predictor import config
-from agro_predictor.timelapse import (
-    backfill,
-    composite,
-    counter,
-    fetch,
-    grid,
-    manifest,
-    months,
-    render,
-    video,
-)
+from agro_predictor.timelapse import manifest, months
 
 COLLECTION_START_MONTH = "2000-02"
 DEFAULT_ANNOTATIONS = "stamp,counter,boundaries"
+
+
+def __getattr__(name: str):
+    if name not in {"backfill", "composite", "counter", "fetch", "grid", "render", "video"}:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = importlib.import_module(f"agro_predictor.timelapse.{name}")
+    globals()[name] = module
+    return module
 
 
 def _add_range_arguments(parser: argparse.ArgumentParser, *, required: bool) -> None:
@@ -196,6 +193,10 @@ def _status(requested_months: list[str]) -> None:
 
 
 def _verify(requested_months: list[str], *, deep: bool) -> None:
+    import rasterio
+
+    from agro_predictor.timelapse import composite, grid
+
     national_grid = grid.load_grid()
     verified = 0
     reset = 0
@@ -237,10 +238,14 @@ def handle(args: argparse.Namespace) -> int:
     """Dispatch one parsed timelapse command and return its exit code."""
     try:
         if args.timelapse_command == "baseline":
+            from agro_predictor.timelapse import counter, grid
+
             counter.build_baseline(grid.load_grid())
             return 0
 
         elif args.timelapse_command == "backfill":
+            from agro_predictor.timelapse import backfill
+
             if args.workers < 1:
                 raise ValueError("--workers must be at least 1")
             backfill.run_backfill(
@@ -255,6 +260,8 @@ def handle(args: argparse.Namespace) -> int:
             return 0
 
         elif args.timelapse_command == "fetch":
+            from agro_predictor.timelapse import fetch
+
             _validate_month(args.month)
             result = fetch.fetch_month(args.month, config.TIMELAPSE_CACHE_DIR)
             print(
@@ -264,12 +271,16 @@ def handle(args: argparse.Namespace) -> int:
             return 0
 
         elif args.timelapse_command == "composite":
+            from agro_predictor.timelapse import backfill, grid
+
             _validate_month(args.month)
             # The orchestration path supplies the prerequisite fetch and skips rendering.
             backfill.process_month(args.month, grid.load_grid(), force=args.force)
             return 0
 
         elif args.timelapse_command == "counter":
+            from agro_predictor.timelapse import counter, grid
+
             national_grid = grid.load_grid()
             replay_window = None
             land_mask = None
@@ -295,6 +306,8 @@ def handle(args: argparse.Namespace) -> int:
             return 0
 
         elif args.timelapse_command == "render":
+            from agro_predictor.timelapse import render
+
             requested_months = _month_range(args.from_month, args.to_month)
             requested_ufs = _parse_ufs(args.ufs)
             if args.target == "uf" and not requested_ufs:
@@ -319,6 +332,8 @@ def handle(args: argparse.Namespace) -> int:
             return 0
 
         elif args.timelapse_command == "video":
+            from agro_predictor.timelapse import video
+
             requested_months = _requested_months(args)
             if args.target.lower() == "national":
                 target = "national"
