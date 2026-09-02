@@ -156,6 +156,7 @@ def test_run_smoothing_options_parse(monkeypatch):
             "0.3",
             "--smooth-smoothness",
             "12",
+            "--smooth-per-tile",
         ],
     )
 
@@ -164,6 +165,7 @@ def test_run_smoothing_options_parse(monkeypatch):
     assert args.smooth_window_size == 5
     assert args.smooth_neigh_fraction == 0.3
     assert args.smooth_smoothness == 12.0
+    assert args.smooth_per_tile is True
 
 
 def test_run_smoothing_options_default_to_none(monkeypatch):
@@ -174,6 +176,7 @@ def test_run_smoothing_options_default_to_none(monkeypatch):
     assert args.smooth_window_size is None
     assert args.smooth_neigh_fraction is None
     assert args.smooth_smoothness is None
+    assert args.smooth_per_tile is False
 
 
 def test_run_smoothing_zero_survives_override_filter(monkeypatch):
@@ -189,3 +192,18 @@ def test_run_smoothing_zero_survives_override_filter(monkeypatch):
     overrides = _smoothing_overrides(args)
 
     assert overrides["smooth_smoothness"] == 0
+
+
+def test_run_smoothing_per_tile_survives_override_filter(monkeypatch):
+    from agro_predictor.__main__ import _smoothing_overrides
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["agro-predictor", "run", "--smooth-per-tile"],
+    )
+
+    args = _parse_args()
+    overrides = _smoothing_overrides(args)
+
+    assert overrides["smooth_per_tile"] is True

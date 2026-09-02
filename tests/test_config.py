@@ -110,6 +110,7 @@ def test_smoothing_parameters_default_to_none():
     assert cfg.smooth_window_size is None
     assert cfg.smooth_neigh_fraction is None
     assert cfg.smooth_smoothness is None
+    assert cfg.smooth_per_tile is False
 
 
 def test_smoothing_parameters_can_be_replaced_including_zero():
@@ -120,8 +121,10 @@ def test_smoothing_parameters_can_be_replaced_including_zero():
         smooth_window_size=5,
         smooth_neigh_fraction=0.3,
         smooth_smoothness=0,
+        smooth_per_tile=True,
     )
 
     assert cfg.smooth_window_size == 5
     assert cfg.smooth_neigh_fraction == 0.3
     assert cfg.smooth_smoothness == 0
+    assert cfg.smooth_per_tile is True
