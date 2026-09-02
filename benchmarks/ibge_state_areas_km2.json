@@ -1,0 +1,38 @@
+{
+  "source": [
+    "https://geoftp.ibge.gov.br/organizacao_do_territorio/estrutura_territorial/areas_territoriais/2023/AR_BR_RG_UF_RGINT_RGI_MUN_2023.ods",
+    "https://www.ibge.gov.br/geociencias/organizacao-do-territorio/estrutura-territorial/15761-areas-dos-municipios.html"
+  ],
+  "retrieved_on": "2026-09-02",
+  "units": "km2",
+  "notes": "IBGE Areas Territoriais 2023 (Malha Municipal Digital 2023), sheet AR_BR_UF_2023, column AR_UF_2023, copied verbatim with the three decimals IBGE publishes. Rounded to two decimals MS = 357142.01 and GO = 340242.86, matching the values already used in the repository config. Country total per IBGE (sheet AR_BR_2023) is 8510417.822 km2; the 27 UF values sum to the same figure up to rounding.",
+  "series": {
+    "AC": 164173.525,
+    "AL": 27830.661,
+    "AM": 1559256.365,
+    "AP": 142470.762,
+    "BA": 564760.429,
+    "CE": 148894.447,
+    "DF": 5760.783,
+    "ES": 46074.448,
+    "GO": 340242.86,
+    "MA": 329651.495,
+    "MG": 586513.984,
+    "MS": 357142.01,
+    "MT": 903208.362,
+    "PA": 1245870.242,
+    "PB": 56467.242,
+    "PE": 98067.877,
+    "PI": 251755.481,
+    "PR": 199298.981,
+    "RJ": 43750.425,
+    "RN": 52809.599,
+    "RO": 237754.171,
+    "RR": 223644.534,
+    "RS": 281707.15,
+    "SC": 95730.69,
+    "SE": 21938.188,
+    "SP": 248219.485,
+    "TO": 277423.627
+  }
+}
