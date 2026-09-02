@@ -1,0 +1,21 @@
+{
+  "crops": {
+    "soy|conab": {
+      "r_min": 0.97,
+      "level_ratio_mean_max": 1.5
+    },
+    "forest|mapbiomas": {
+      "r_min": 0.9
+    },
+    "cropland|mapbiomas": {
+      "r_min": 0.9
+    },
+    "sugarcane|conab": {
+      "r_min": 0.65
+    }
+  },
+  "counter": {
+    "total_vs_prodes_min": 0.9,
+    "total_vs_prodes_max": 1.1
+  }
+}
