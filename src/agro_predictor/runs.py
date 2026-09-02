@@ -72,6 +72,7 @@ class RunManifest:
     start_date: str | None
     end_date: str | None
     bands: tuple[str, ...] | None
+    recipe: str | None
     legend: tuple[LegendEntry, ...]
     rasters: dict[str, tuple[ResultTif, ...]]
     mosaic: Path | None
@@ -116,6 +117,7 @@ def write_run_manifest(
     smooth_per_tile: bool = False,
     prior_tau: float | None = None,
     footprint_classes: tuple[str, ...] = (),
+    recipe: str | None = None,
 ) -> Path:
     """Write the classification run manifest and return its path."""
     manifest_path = Path(run_dir) / "run_labels.json"
@@ -137,6 +139,8 @@ def write_run_manifest(
         manifest["prior_tau"] = prior_tau
     if footprint_classes:
         manifest["footprint_classes"] = list(footprint_classes)
+    if recipe is not None:
+        manifest["recipe"] = recipe
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest_path
 
@@ -220,6 +224,7 @@ def load_manifest(run_dir: Path) -> RunManifest:
         start_date=metadata.get("start_date"),
         end_date=metadata.get("end_date"),
         bands=bands,
+        recipe=metadata.get("recipe"),
         legend=legend_entries(labels),
         rasters=rasters,
         mosaic=mosaic,

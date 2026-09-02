@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from agro_predictor.__main__ import main as cli_main
 from agro_predictor.cache import RAW_TIF_PATTERN, main, purge_crop_year
 
 
@@ -116,6 +117,36 @@ def test_main_dry_run_keeps_files(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert exit_code == 0
     assert candidate.exists()
     assert "would delete 1 files" in capsys.readouterr().out
+
+
+def test_project_cli_dispatches_cache_purge_dry_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    candidate = cache_dir / "TERRA_MODIS_010008_NDVI_2024-01-02.tif"
+    candidate.write_bytes(b"data")
+
+    exit_code = cli_main(
+        [
+            "cache",
+            "purge",
+            "--start",
+            "2023-09-01",
+            "--end",
+            "2024-08-31",
+            "--cache-dir",
+            str(cache_dir),
+            "--dry-run",
+        ]
+    )
+
+    assert exit_code == 0
+    assert candidate.exists()
+    assert (
+        capsys.readouterr().out
+        == "cache purge 2023-09-01..2024-08-31: would delete 1 files and free 0.00 GB\n"
+    )
 
 
 def test_main_accepts_missing_cache_directory(

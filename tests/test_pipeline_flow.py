@@ -283,6 +283,7 @@ def test_state_run_applies_prior_before_footprints_and_records_tau(monkeypatch, 
     ]
     manifest = json.loads((run_config.output_dir / "run_labels.json").read_text(encoding="utf-8"))
     assert manifest["prior_tau"] == 0.5
+    assert "recipe" not in manifest
 
 
 def test_default_state_run_skips_prior_and_omits_postprocessing_manifest_fields(
@@ -315,3 +316,4 @@ def test_default_state_run_skips_prior_and_omits_postprocessing_manifest_fields(
     manifest = json.loads((run_config.output_dir / "run_labels.json").read_text(encoding="utf-8"))
     assert "prior_tau" not in manifest
     assert "footprint_classes" not in manifest
+    assert "recipe" not in manifest

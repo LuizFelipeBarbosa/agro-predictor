@@ -560,6 +560,7 @@ def run(config: RunConfig) -> Path:
             if config.footprint_classes != DEFAULT_FOOTPRINT_CLASSES
             else ()
         ),
+        recipe=config.recipe,
     )
     _write_optional_review(config, output_dir, labels_frame, class_map, smoothed)
     _apply_postprocessing(config, output_dir)

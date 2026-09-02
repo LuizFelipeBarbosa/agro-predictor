@@ -118,6 +118,12 @@ def test_make_samples_extra_bbox_defaults_to_none(monkeypatch):
     assert args.extra_bbox is None
 
 
+def test_make_samples_out_parses_as_path():
+    args = _parse_args(["make-samples", "--out", "custom/samples.csv"])
+
+    assert args.out == Path("custom/samples.csv")
+
+
 def test_parse_extra_bbox_returns_typed_tuple():
     result = _parse_extra_bbox(" -40.5, -18.5, -39.85, -17.9, 15 ")
 
@@ -235,6 +241,37 @@ def test_run_dispatch_applies_zero_and_smoothing_overrides(monkeypatch):
     assert result == 0
     assert recorded[0].num_trees == 0
     assert recorded[0].smooth_window_size == 5
+
+
+def test_run_dispatch_applies_recipe_before_explicit_overrides(monkeypatch):
+    recorded = []
+    pipeline = types.ModuleType("agro_predictor.pipeline")
+    pipeline.run = recorded.append
+    monkeypatch.setitem(sys.modules, "agro_predictor.pipeline", pipeline)
+
+    result = main(["run", "--preset", "smoke", "--recipe", "v3", "--num-trees", "50"])
+
+    assert result == 0
+    assert recorded[0].num_trees == 50
+    assert recorded[0].bands == config.RECIPES["v3"].bands
+    assert recorded[0].recipe == "v3"
+
+
+@pytest.mark.parametrize("command", ["run", "validate"])
+def test_footprint_classes_parse_as_tuple(command):
+    args = _parse_args([command, "--footprint-classes", "Urban,Coffee", "--prior-tau", "0.25"])
+
+    assert args.footprint_classes == ("Urban", "Coffee")
+    assert args.prior_tau == 0.25
+
+
+def test_footprint_classes_reject_unknown_name_at_parse_time(capsys):
+    with pytest.raises(SystemExit):
+        _parse_args(["run", "--footprint-classes", "Urban,Orchard"])
+
+    error = capsys.readouterr().err
+    assert "Orchard" in error
+    assert "Coffee, Rice, Sugarcane, Urban" in error
 
 
 def test_validate_dispatch_applies_zero_override(monkeypatch):

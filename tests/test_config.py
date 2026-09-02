@@ -15,6 +15,33 @@ def test_presets_construct():
     assert full.roi == config.ROI_DIR / "ms_boundary.geojson"
 
 
+def test_run_config_recipe_defaults_to_none():
+    assert config.smoke().recipe is None
+    assert config.full_state().recipe is None
+
+
+def test_apply_recipe_sets_pinned_fields_and_preserves_other_config():
+    cfg = replace(config.full_state("GO"), name="custom-run", multicores=3, memsize_gb=10)
+    recipe = config.RECIPES["v3"]
+
+    updated = config.apply_recipe(cfg, recipe)
+
+    assert updated.bands == recipe.bands
+    assert updated.num_trees == recipe.num_trees
+    assert updated.smooth_window_size == recipe.smooth_window_size
+    assert updated.smooth_neigh_fraction == recipe.smooth_neigh_fraction
+    assert updated.smooth_smoothness == recipe.smooth_smoothness
+    assert updated.prior_tau == recipe.prior_tau
+    assert updated.footprint_classes == recipe.footprint_classes
+    assert updated.recipe == recipe.name
+    assert updated.name == "custom-run"
+    assert updated.multicores == 3
+    assert updated.memsize_gb == 10
+    assert updated.start_date == cfg.start_date
+    assert updated.end_date == cfg.end_date
+    assert updated.roi == cfg.roi
+
+
 def test_full_state_takes_a_state_code():
     goias = config.full_state("GO")
     assert goias.name == "go-2023-2024"

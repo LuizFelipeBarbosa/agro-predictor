@@ -21,6 +21,7 @@ def test_write_run_manifest_round_trip(make_run_dir):
         smooth_neigh_fraction=0.75,
         smooth_smoothness=15.0,
         smooth_per_tile=True,
+        recipe="v3",
     )
 
     manifest = runs.load_manifest(run_dir)
@@ -30,6 +31,7 @@ def test_write_run_manifest_round_trip(make_run_dir):
     assert manifest.start_date == "2025-09-14"
     assert manifest.end_date == "2026-08-31"
     assert manifest.bands == ("NDVI", "EVI", "NIR")
+    assert manifest.recipe == "v3"
     assert [entry.code for entry in manifest.legend] == list(range(1, len(labels) + 1))
 
 
@@ -85,6 +87,8 @@ def test_write_run_manifest_omits_unset_postprocessing_fields(make_run_dir):
     raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert "prior_tau" not in raw_manifest
     assert "footprint_classes" not in raw_manifest
+    assert "recipe" not in raw_manifest
+    assert runs.load_manifest(run_dir).recipe is None
 
 
 def test_write_run_manifest_records_set_postprocessing_fields(make_run_dir):

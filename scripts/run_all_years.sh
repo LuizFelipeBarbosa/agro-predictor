@@ -256,7 +256,7 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   # Step 5: purge only this crop year's Sep-Aug raw tiles. If AM was not
   # healed, its six source tiles must remain available for a manual retry.
   START_YEAR=$((END_YEAR - 1))
-  CACHE_PURGE_ARGS=(python -m agro_predictor.cache purge
+  CACHE_PURGE_ARGS=(agro-predictor cache purge
     --start "${START_YEAR}-09-01" --end "${END_YEAR}-08-31")
   if [[ "$AM_HEALED" != 1 ]]; then
     CACHE_PURGE_ARGS+=(--keep-tiles 010008,010009,011008,011009,012008,012009)

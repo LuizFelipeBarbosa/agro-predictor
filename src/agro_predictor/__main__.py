@@ -110,10 +110,22 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     from agro_predictor.pipeline import validate
 
     cfg = _base_config(args)
+    if args.recipe is not None:
+        cfg = config.apply_recipe(cfg, config.RECIPES[args.recipe])
     cfg = _apply_overrides(
         cfg,
         args,
-        ("start_date", "end_date", "bands", "multicores", "num_trees", "mtry", "rebalance"),
+        (
+            "start_date",
+            "end_date",
+            "bands",
+            "multicores",
+            "num_trees",
+            "mtry",
+            "rebalance",
+            "prior_tau",
+            "footprint_classes",
+        ),
     )
     cfg = replace(cfg, use_labels=not args.no_labels)
     if args.samples_csv:
@@ -174,7 +186,7 @@ def _cmd_make_samples(args: argparse.Namespace) -> int:
     if frame.empty:
         print("No usable samples found; try more windows or a larger per-class quota.")
         return 1
-    dest = config.LABELS_DIR / f"mapbiomas_{args.state.lower()}_{start}_{end}.csv"
+    dest = args.out or config.LABELS_DIR / f"mapbiomas_{args.state.lower()}_{start}_{end}.csv"
     dest.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(dest, index=False)
     write_sample_sidecar(
@@ -254,9 +266,34 @@ def _cmd_prefetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cache(args: argparse.Namespace) -> int:
+    if args.cache_command == "purge":
+        from agro_predictor import cache
+
+        argv = [
+            "purge",
+            "--start",
+            args.start,
+            "--end",
+            args.end,
+            "--cache-dir",
+            str(args.cache_dir),
+        ]
+        if args.keep_tiles:
+            argv.extend(("--keep-tiles", ",".join(args.keep_tiles)))
+        if args.dry_run:
+            argv.append("--dry-run")
+        return cache.main(argv)
+
+    raise AssertionError(f"unhandled cache command: {args.cache_command}")
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    cfg = _base_config(args)
+    if args.recipe is not None:
+        cfg = config.apply_recipe(cfg, config.RECIPES[args.recipe])
     cfg = _apply_overrides(
-        _base_config(args),
+        cfg,
         args,
         (
             "name",
@@ -268,6 +305,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             "num_trees",
             "mtry",
             "rebalance",
+            "prior_tau",
+            "footprint_classes",
         ),
     )
     cfg = replace(cfg, **_smoothing_overrides(args))
@@ -584,6 +623,25 @@ def _parse_classes(value: str) -> tuple[str, ...]:
     return tuple(class_name.strip() for class_name in value.split(",") if class_name.strip())
 
 
+def _parse_footprint_classes(value: str) -> tuple[str, ...]:
+    from agro_predictor import postprocess
+
+    classes = _parse_classes(value)
+    unknown = sorted(set(classes) - set(postprocess.FOOTPRINT_DEFAULTS))
+    if unknown:
+        valid = ", ".join(sorted(postprocess.FOOTPRINT_DEFAULTS))
+        raise argparse.ArgumentTypeError(
+            f"unknown footprint class(es): {', '.join(unknown)}. Valid classes: {valid}"
+        )
+    return classes
+
+
+def _parse_cache_keep_tiles(value: str) -> tuple[str, ...]:
+    from agro_predictor import cache
+
+    return cache._parse_keep_tiles(value)
+
+
 def _parse_rebalance(value: str) -> tuple[int, int]:
     parts = [part.strip() for part in value.split(",")]
     if len(parts) != 2:
@@ -736,6 +794,7 @@ def _build_parser() -> argparse.ArgumentParser:
     validate.add_argument("--state", default="MS", help="state code (UF) for --preset full")
     validate.add_argument("--start", help="override start date (YYYY-MM-DD)")
     validate.add_argument("--end", help="override end date (YYYY-MM-DD)")
+    validate.add_argument("--recipe", choices=tuple(config.RECIPES))
     validate.add_argument("--bands", type=_parse_bands, help="comma-separated SITS band ids")
     validate.add_argument("--multicores", type=int, default=4)
     validate.add_argument("--num-trees", type=int, help="random forest tree count")
@@ -745,6 +804,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type=_parse_rebalance,
         help="oversampling and undersampling targets as OVER,UNDER",
     )
+    validate.add_argument("--prior-tau", type=float)
+    validate.add_argument("--footprint-classes", type=_parse_footprint_classes)
     validate.add_argument("--no-labels", action="store_true", help="train on canned samples only")
     validate.add_argument(
         "--samples-csv",
@@ -774,6 +835,7 @@ def _build_parser() -> argparse.ArgumentParser:
     make_samples.add_argument("--state", default="MS", help="state code (UF)")
     make_samples.add_argument("--start", help="crop-year start (YYYY-MM-DD)")
     make_samples.add_argument("--end", help="crop-year end (YYYY-MM-DD)")
+    make_samples.add_argument("--out", type=Path)
     make_samples.add_argument("--per-class", type=int, default=200)
     make_samples.add_argument(
         "--no-cache",
@@ -839,9 +901,19 @@ def _build_parser() -> argparse.ArgumentParser:
     prefetch.add_argument("--end", help="override end date (YYYY-MM-DD)")
     prefetch.add_argument("--bands", type=_parse_bands, help="comma-separated SITS band ids")
 
+    cache_parser = sub.add_parser("cache", help="manage cached raw MODIS tiles")
+    cache_sub = cache_parser.add_subparsers(dest="cache_command", required=True)
+    cache_purge = cache_sub.add_parser("purge", help="purge raw tiles in a date window")
+    cache_purge.add_argument("--start", required=True, help="inclusive start date (YYYY-MM-DD)")
+    cache_purge.add_argument("--end", required=True, help="inclusive end date (YYYY-MM-DD)")
+    cache_purge.add_argument("--cache-dir", type=Path, default=Path("data/cache/mod13q1"))
+    cache_purge.add_argument("--keep-tiles", type=_parse_cache_keep_tiles, default=())
+    cache_purge.add_argument("--dry-run", action="store_true")
+
     run = sub.add_parser("run", help="run the classification pipeline")
     run.add_argument("--preset", choices=("smoke", "full"), default="smoke")
     run.add_argument("--state", default="MS", help="state code (UF) for --preset full")
+    run.add_argument("--recipe", choices=tuple(config.RECIPES))
     run.add_argument(
         "--samples-csv",
         help="train ONLY on series extracted at these points (see make-samples)",
@@ -880,6 +952,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type=_parse_rebalance,
         help="oversampling and undersampling targets as OVER,UNDER",
     )
+    run.add_argument("--prior-tau", type=float)
+    run.add_argument("--footprint-classes", type=_parse_footprint_classes)
     run.add_argument("--no-labels", action="store_true", help="train on canned samples only")
     run.add_argument(
         "--local-data",
@@ -928,6 +1002,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
     "validate-map": _cmd_validate_map,
     "constrain-urban": _cmd_constrain_urban,
     "prefetch": _cmd_prefetch,
+    "cache": _cmd_cache,
     "run": _cmd_run,
 }
 

@@ -39,7 +39,7 @@ if ! source "$RECIPE_ENV"; then
   printf 'failed to source recipe environment file: %s\n' "$RECIPE_ENV" >&2
   exit 2
 fi
-if [[ -z "${RECIPE:-}" || -z "${RUN_FLAGS:-}" || -z "${RUN_SUFFIX:-}" || \
+if [[ -z "${RECIPE:-}" || -z "${RUN_SUFFIX:-}" || \
       -z "${PER_CLASS:-}" || -z "${MAPSTRAT_PER_CLASS:-}" ]]; then
   printf 'recipe environment file is missing required values: %s\n' "$RECIPE_ENV" >&2
   exit 2
@@ -95,15 +95,6 @@ run_cmd() {
   fi
 
   "$@" >> "$log" 2>&1
-}
-
-tag_run_recipe() {
-  local log="$1"
-  local run_dir="$2"
-
-  run_cmd "$log" uv run python -c \
-    'import json, sys; from pathlib import Path; path = Path(sys.argv[1]); data = json.loads(path.read_text(encoding="utf-8")); data["recipe"] = sys.argv[2]; path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")' \
-    "$run_dir/run_labels.json" "$RECIPE"
 }
 
 copy_artifact() {
@@ -222,20 +213,12 @@ for UF in "${STATE_LIST[@]}"; do
 
   # The class mosaic, rather than an intermediate run file, proves that the
   # state classification reached its required output.
-  run_created=""
   if [[ -f "$mosaic" ]]; then
     skip_artifact "$mosaic"
   elif ! run_cmd "$log" uv run agro-predictor run \
     --preset full --state "$UF" --start "$START" --end "$END" \
     --no-labels --samples-csv "$train" --local-data \
-    $RUN_FLAGS --name "$run_name"; then
-    note "$UF" run FAIL
-    record_summary "$UF" run FAIL
-    continue
-  else
-    run_created=1
-  fi
-  if [[ -n "$run_created" ]] && ! tag_run_recipe "$log" "$run_dir"; then
+    --recipe "$RECIPE" --name "$run_name"; then
     note "$UF" run FAIL
     record_summary "$UF" run FAIL
     continue

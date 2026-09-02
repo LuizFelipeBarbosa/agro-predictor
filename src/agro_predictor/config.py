@@ -1,6 +1,6 @@
 """Run configuration: what to classify, where, and with how much hardware."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agro_predictor import class_catalog
@@ -45,6 +45,45 @@ TIMELAPSE_CACHE_DIR = PROJECT_ROOT / "data" / "cache" / "timelapse"
 KNOWN_BANDS = ("NDVI", "EVI", "BLUE", "RED", "NIR", "MIR")
 CANNED_SAMPLE_BANDS = ("NDVI", "EVI", "NIR", "MIR")
 DEFAULT_FOOTPRINT_CLASSES: tuple[str, ...] = ("Urban",)
+
+
+@dataclass(frozen=True)
+class Recipe:
+    name: str
+    bands: tuple[str, ...]
+    num_trees: int
+    smooth_window_size: int | None
+    smooth_neigh_fraction: float | None
+    smooth_smoothness: float | None
+    prior_tau: float | None
+    footprint_classes: tuple[str, ...]
+    legend_version: str
+
+
+RECIPES: dict[str, Recipe] = {
+    "v1": Recipe(
+        "v1",
+        ("NDVI", "EVI"),
+        100,
+        None,
+        None,
+        None,
+        None,
+        ("Urban",),
+        "mb-c10-v2",
+    ),
+    "v3": Recipe(
+        "v3",
+        ("NDVI", "EVI", "NIR", "MIR"),
+        200,
+        5,
+        0.5,
+        10.0,
+        None,
+        ("Urban", "Sugarcane", "Coffee", "Rice"),
+        "mb-c10-v3",
+    ),
+}
 
 # BDC data on data.inpe.br is open access (verified 2026-08: anonymous range
 # requests succeed) and sits ships a default token, so no BDC_ACCESS_KEY is
@@ -102,6 +141,7 @@ class RunConfig:
     smooth_smoothness: float | None = None
     smooth_per_tile: bool = False
     version: str = "v1"
+    recipe: str | None = None
     use_labels: bool = True
     # When set, train ONLY on series extracted at these points (era-calibrated
     # samples, e.g. from MapBiomas) instead of the canned sitsdata set.
@@ -124,6 +164,21 @@ class RunConfig:
     @property
     def output_dir(self) -> Path:
         return OUTPUT_ROOT / self.name
+
+
+def apply_recipe(cfg: RunConfig, recipe: Recipe) -> RunConfig:
+    """Return cfg with every recipe field applied and cfg.recipe set to recipe.name."""
+    return replace(
+        cfg,
+        bands=recipe.bands,
+        num_trees=recipe.num_trees,
+        smooth_window_size=recipe.smooth_window_size,
+        smooth_neigh_fraction=recipe.smooth_neigh_fraction,
+        smooth_smoothness=recipe.smooth_smoothness,
+        prior_tau=recipe.prior_tau,
+        footprint_classes=recipe.footprint_classes,
+        recipe=recipe.name,
+    )
 
 
 def validate_human_labels_config(config: RunConfig) -> None:
