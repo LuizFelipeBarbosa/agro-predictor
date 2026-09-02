@@ -16,7 +16,13 @@ from agro_predictor import config, geo, runs
 
 DEFAULT_MAX_DISTANCE_M = 2000.0
 BUILTUP_CODE = 24
-FOOTPRINT_YEAR = 2024
+
+
+def default_footprint_year() -> int:
+    """Return the newest MapBiomas year for the default crop year."""
+    from agro_predictor.mapbiomas import stability_years_for
+
+    return stability_years_for(config.crop_year_end(config.CROP_YEAR_END))[1]
 
 
 def constrain_urban(
@@ -51,83 +57,121 @@ def constrain_urban(
     with ExitStack() as stack:
         builtup_source = None
         for class_path in class_tiles:
-            with rasterio.open(class_path) as class_source:
-                classes = class_source.read(1)
-                class_nodata = class_source.nodata
-                tile_crs = class_source.crs
-                tile_transform = class_source.transform
-                height = class_source.height
-                width = class_source.width
-
-            urban_pixels = classes == urban_code
-            if class_nodata is not None:
-                urban_pixels &= classes != class_nodata
-
-            tile_reclassified = 0
-            if np.any(urban_pixels):
-                if builtup_source is None:
-                    if builtup_raster is None:
-                        from agro_predictor.mapbiomas import (
-                            MAPBIOMAS_URL,
-                            stability_years_for,
-                        )
-
-                        url_year = (
-                            FOOTPRINT_YEAR
-                            if footprint_year is None
-                            else stability_years_for(footprint_year)[1]
-                        )
-                        builtup_raster = MAPBIOMAS_URL.format(year=url_year)
-                    os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
-                    builtup_source = stack.enter_context(rasterio.open(builtup_raster))
-
-                protected = _protected_urban_mask(
-                    builtup_source,
-                    tile_crs=tile_crs,
-                    tile_transform=tile_transform,
-                    height=height,
-                    width=width,
-                    radius_px=radius_px,
+            builtup_source, tile_stats = _reclassify_tile(
+                class_path,
+                urban_code=urban_code,
+                class_count=len(labels),
+                names_by_code=names_by_code,
+                radius_px=radius_px,
+                builtup_source=builtup_source,
+                builtup_raster=builtup_raster,
+                footprint_year=footprint_year,
+                stack=stack,
+            )
+            stats["kept_pixels"] += tile_stats["kept_pixels"]
+            stats["reclassified_pixels"] += tile_stats["reclassified_pixels"]
+            stats["unresolved_pixels"] += tile_stats["unresolved_pixels"]
+            for class_name, count in tile_stats["per_target_class"].items():
+                stats["per_target_class"][class_name] = (
+                    stats["per_target_class"].get(class_name, 0) + count
                 )
-                kept = urban_pixels & protected
-                candidates = urban_pixels & ~protected
-                stats["kept_pixels"] += int(np.count_nonzero(kept))
-
-                candidate_count = int(np.count_nonzero(candidates))
-                if candidate_count:
-                    probability_path = _probability_path(class_path)
-                    if probability_path is None:
-                        stats["unresolved_pixels"] += candidate_count
-                    else:
-                        candidate_indexes, winning_codes = _runner_up_classes(
-                            probability_path,
-                            candidates,
-                            urban_code=urban_code,
-                            class_count=len(labels),
-                        )
-                        tile_reclassified = int(candidate_indexes.size)
-                        stats["reclassified_pixels"] += tile_reclassified
-                        stats["unresolved_pixels"] += candidate_count - tile_reclassified
-
-                        if tile_reclassified:
-                            classes.flat[candidate_indexes] = winning_codes.astype(
-                                classes.dtype,
-                                copy=False,
-                            )
-                            with rasterio.open(class_path, "r+") as destination:
-                                destination.write(classes, 1)
-
-                            codes, counts = np.unique(winning_codes, return_counts=True)
-                            for code, count in zip(codes, counts, strict=True):
-                                class_name = names_by_code[int(code)]
-                                stats["per_target_class"][class_name] = stats[
-                                    "per_target_class"
-                                ].get(class_name, 0) + int(count)
-
-            stats["tiles"].append({"tile": class_path.name, "reclassified": tile_reclassified})
+            stats["tiles"].append(
+                {
+                    "tile": class_path.name,
+                    "reclassified": tile_stats["reclassified_pixels"],
+                }
+            )
 
     _write_stats(run_dir, stats)
     return stats
+
+
+def _reclassify_tile(
+    class_path: Path,
+    *,
+    urban_code: int,
+    class_count: int,
+    names_by_code: dict[int, str],
+    radius_px: int,
+    builtup_source,
+    builtup_raster: str | Path | None,
+    footprint_year: int | None,
+    stack: ExitStack,
+) -> tuple[object | None, dict]:
+    with rasterio.open(class_path) as class_source:
+        classes = class_source.read(1)
+        class_nodata = class_source.nodata
+        tile_crs = class_source.crs
+        tile_transform = class_source.transform
+        height = class_source.height
+        width = class_source.width
+
+    urban_pixels = classes == urban_code
+    if class_nodata is not None:
+        urban_pixels &= classes != class_nodata
+
+    tile_stats = {
+        "reclassified_pixels": 0,
+        "kept_pixels": 0,
+        "unresolved_pixels": 0,
+        "per_target_class": {},
+    }
+    if not np.any(urban_pixels):
+        return builtup_source, tile_stats
+
+    if builtup_source is None:
+        if builtup_raster is None:
+            from agro_predictor.mapbiomas import MAPBIOMAS_URL, stability_years_for
+
+            url_year = (
+                default_footprint_year()
+                if footprint_year is None
+                else stability_years_for(footprint_year)[1]
+            )
+            builtup_raster = MAPBIOMAS_URL.format(year=url_year)
+        os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+        builtup_source = stack.enter_context(rasterio.open(builtup_raster))
+
+    protected = _protected_urban_mask(
+        builtup_source,
+        tile_crs=tile_crs,
+        tile_transform=tile_transform,
+        height=height,
+        width=width,
+        radius_px=radius_px,
+    )
+    kept = urban_pixels & protected
+    candidates = urban_pixels & ~protected
+    tile_stats["kept_pixels"] = int(np.count_nonzero(kept))
+
+    candidate_count = int(np.count_nonzero(candidates))
+    if not candidate_count:
+        return builtup_source, tile_stats
+
+    probability_path = _probability_path(class_path)
+    if probability_path is None:
+        tile_stats["unresolved_pixels"] = candidate_count
+        return builtup_source, tile_stats
+
+    candidate_indexes, winning_codes = _runner_up_classes(
+        probability_path,
+        candidates,
+        urban_code=urban_code,
+        class_count=class_count,
+    )
+    tile_stats["reclassified_pixels"] = int(candidate_indexes.size)
+    tile_stats["unresolved_pixels"] = candidate_count - tile_stats["reclassified_pixels"]
+    if not tile_stats["reclassified_pixels"]:
+        return builtup_source, tile_stats
+
+    classes.flat[candidate_indexes] = winning_codes.astype(classes.dtype, copy=False)
+    with rasterio.open(class_path, "r+") as destination:
+        destination.write(classes, 1)
+
+    codes, counts = np.unique(winning_codes, return_counts=True)
+    for code, count in zip(codes, counts, strict=True):
+        tile_stats["per_target_class"][names_by_code[int(code)]] = int(count)
+    return builtup_source, tile_stats
 
 
 def _empty_stats(max_distance_m: float) -> dict:
@@ -296,14 +340,16 @@ def _runner_up_classes(
 def _dilate(mask: np.ndarray, iterations: int) -> np.ndarray:
     """Dilate a binary mask with an eight-neighbor kernel."""
     result = mask.astype(bool, copy=True)
-    for _ in range(iterations):
-        padded = np.pad(result, 1, mode="constant", constant_values=False)
-        expanded = np.zeros_like(result)
-        for row_offset in range(3):
-            for column_offset in range(3):
-                expanded |= padded[
-                    row_offset : row_offset + result.shape[0],
-                    column_offset : column_offset + result.shape[1],
-                ]
-        result = expanded
-    return result
+    if iterations <= 0:
+        return result
+
+    height, width = result.shape
+    padded = np.pad(result, iterations, mode="constant", constant_values=False)
+    row_dilated = np.zeros((height + 2 * iterations, width), dtype=bool)
+    for column_offset in range(2 * iterations + 1):
+        row_dilated |= padded[:, column_offset : column_offset + width]
+
+    expanded = np.zeros_like(result)
+    for row_offset in range(2 * iterations + 1):
+        expanded |= row_dilated[row_offset : row_offset + height]
+    return expanded

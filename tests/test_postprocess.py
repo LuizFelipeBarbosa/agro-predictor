@@ -7,7 +7,7 @@ import rasterio
 from rasterio.transform import from_bounds, rowcol
 from rasterio.warp import transform, transform_bounds
 
-from agro_predictor import mapbiomas, postprocess
+from agro_predictor import config, mapbiomas, postprocess
 from conftest import PIXEL_SIZE, RASTER_CRS, TRANSFORM
 
 LABELS = ("Cerrado", "Forest", "Urban")
@@ -86,6 +86,60 @@ def _write_builtup_raster(
 
 def _class_path(run_dir: Path) -> Path:
     return next(run_dir.glob("TERRA_MODIS_*_class_*.tif"))
+
+
+def _dilate_reference_naive(mask: np.ndarray, iterations: int) -> np.ndarray:
+    result = mask.astype(bool, copy=True)
+    for _ in range(iterations):
+        padded = np.pad(result, 1, mode="constant", constant_values=False)
+        expanded = np.zeros_like(result)
+        for row_offset in range(3):
+            for column_offset in range(3):
+                expanded |= padded[
+                    row_offset : row_offset + result.shape[0],
+                    column_offset : column_offset + result.shape[1],
+                ]
+        result = expanded
+    return result
+
+
+@pytest.mark.parametrize("iterations", range(10))
+def test_dilate_matches_naive_reference(iterations):
+    rng = np.random.default_rng(20240902)
+    masks = [rng.random(shape) < 0.35 for shape in ((1, 1), (3, 5), (7, 7), (11, 9))]
+    masks.extend(
+        [
+            np.zeros((5, 7), dtype=bool),
+            np.ones((5, 7), dtype=bool),
+        ]
+    )
+    for corner in ((0, 0), (0, -1), (-1, 0), (-1, -1)):
+        corner_mask = np.zeros((5, 7), dtype=bool)
+        corner_mask[corner] = True
+        masks.append(corner_mask)
+
+    for mask in masks:
+        np.testing.assert_array_equal(
+            postprocess._dilate(mask, iterations),
+            _dilate_reference_naive(mask, iterations),
+        )
+
+
+def test_dilate_zero_iterations_returns_boolean_copy():
+    mask = np.array([[True, False], [False, True]])
+
+    result = postprocess._dilate(mask, 0)
+
+    assert result.dtype == np.bool_
+    np.testing.assert_array_equal(result, mask)
+    result[0, 0] = False
+    assert mask[0, 0]
+
+
+def test_default_footprint_year_is_derived_from_crop_year_and_mapbiomas():
+    expected = mapbiomas.stability_years_for(config.crop_year_end(config.CROP_YEAR_END))[1]
+
+    assert postprocess.default_footprint_year() == expected
 
 
 def test_far_urban_pixels_use_bayes_runner_up_while_near_pixels_are_kept(
