@@ -1,11 +1,14 @@
 """Assemble rendered timelapse frames into H.264 videos with ffmpeg."""
 
+import logging
 import shutil
 import subprocess
 from pathlib import Path
 
 from agro_predictor import config
 from agro_predictor.timelapse import render
+
+log = logging.getLogger(__name__)
 
 
 def _concat_line(path: Path) -> str:
@@ -35,7 +38,7 @@ def assemble(
             frame_paths.append(frame_path)
 
     skipped = len(months) - len(frame_paths)
-    print(f"Skipped {skipped} month(s) without rendered frames")
+    log.info(f"Skipped {skipped} month(s) without rendered frames")
     if not frame_paths:
         suffix = " (no boundaries)" if nb and normalized_target == "national" else ""
         raise RuntimeError(f"No frames found for target {target!r}, style {style!r}{suffix}")

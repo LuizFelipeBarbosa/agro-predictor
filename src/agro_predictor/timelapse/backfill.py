@@ -1,6 +1,8 @@
 """Manifest-driven orchestration for monthly timelapse backfills."""
 
+import logging
 import shutil
+import sys
 from collections.abc import Callable
 from concurrent.futures import Executor, ProcessPoolExecutor
 from datetime import date, timedelta
@@ -10,7 +12,13 @@ from agro_predictor.timelapse import composite, fetch, grid, manifest, months
 from agro_predictor.timelapse.grid import GridSpec
 from agro_predictor.timelapse.render import composite_path, render_range
 
+log = logging.getLogger(__name__)
+
 MIN_FREE_BYTES = 10 * 1024**3
+
+
+def _configure_worker_logging() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
 
 
 def month_is_open(month: str, today: date | None = None) -> bool:
@@ -38,7 +46,7 @@ def process_month(
         and composite_stage.get("state") == "done"
         and manifest.artifact_ok(month_manifest, "composite")
     ):
-        print(f"{month}: done (skipped)")
+        log.info(f"{month}: done (skipped)")
         return "done"
 
     config.TIMELAPSE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -54,7 +62,7 @@ def process_month(
     except fetch.NoAssetsPublished:
         if not month_is_open(month):
             raise
-        print(f"{month}: open, no composites published yet; skipping")
+        log.info(f"{month}: open, no composites published yet; skipping")
         manifest.mark_stage(month_manifest, "fetch", state="pending")
         return "open"
 
@@ -103,7 +111,7 @@ def process_month(
             count=deleted,
         )
 
-    print(
+    log.info(
         f"{month}: {state} valid_px_frac={stats.valid_px_frac:.3f} "
         f"tiles={len(stats.tiles_included)}"
     )
@@ -119,7 +127,7 @@ def run_backfill(
     style: str = "natural",
     force: bool = False,
     workers: int = 1,
-    pool_factory: Callable[[int], Executor] = ProcessPoolExecutor,
+    pool_factory: Callable[..., Executor] = ProcessPoolExecutor,
 ) -> None:
     """Process a sequence of months, then render the entire range once."""
     if workers < 1:
@@ -130,7 +138,7 @@ def run_backfill(
         for month in months:
             process_month(month, national_grid, keep_tiles=keep_tiles, force=force)
     else:
-        with pool_factory(workers) as pool:
+        with pool_factory(workers, initializer=_configure_worker_logging) as pool:
             futures = [
                 pool.submit(
                     process_month,

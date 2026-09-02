@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import warnings
 
 import numpy as np
@@ -264,7 +265,7 @@ def test_stack_statistics_matches_numpy_nan_reference():
     )
 
 
-def test_build_baseline_skips_missing_year_and_uses_available_sources(grid, capsys):
+def test_build_baseline_skips_missing_year_and_uses_available_sources(grid, caplog):
     for month_number in range(1, 13):
         _write_composite(
             grid,
@@ -272,11 +273,12 @@ def test_build_baseline_skips_missing_year_and_uses_available_sources(grid, caps
             _constant_values(grid, 2400),
         )
 
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     counter.build_baseline(grid)
 
     with rasterio.open(counter.baseline_path("01")) as source:
         assert np.all(source.read(1) == 2400)
-    assert "no composite for 2001-01, skipping" in capsys.readouterr().out
+    assert "no composite for 2001-01, skipping" in caplog.text
 
 
 def test_build_baseline_raises_when_calendar_month_has_no_sources(grid):
@@ -637,7 +639,8 @@ def test_counter_resumes_after_completed_strip(grid, monkeypatch):
     assert not checkpoint_path.exists()
 
 
-def test_counter_discards_checkpoint_from_different_detector(grid, monkeypatch, tmp_path, capsys):
+def test_counter_discards_checkpoint_from_different_detector(grid, monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     requested_months = _write_strip_counter_scenario(grid, with_stats=True)
     monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 2)
     v2_detector = counter.DetectorParams(version="v2", mad_k=0, fraction=0)
@@ -672,7 +675,7 @@ def test_counter_discards_checkpoint_from_different_detector(grid, monkeypatch, 
 
     checkpoint_path = output_dir / "counter.partial.json"
     assert _load_json(checkpoint_path)["detector_id"] == "v1"
-    capsys.readouterr()
+    caplog.clear()
 
     monkeypatch.setattr(counter, "_write_checkpoint", write_checkpoint)
     actual = _counter_values(
@@ -686,7 +689,7 @@ def test_counter_discards_checkpoint_from_different_detector(grid, monkeypatch, 
     )
 
     assert actual == expected
-    assert "does not match this replay; discarding it" in capsys.readouterr().out
+    assert "does not match this replay; discarding it" in caplog.text
 
 
 def test_counter_land_mask_restricts_tally(grid):
@@ -786,7 +789,8 @@ def test_counter_window_matches_full_grid_restricted_to_window_mask(grid, tmp_pa
     assert actual == expected
 
 
-def test_full_run_discards_window_checkpoint(grid, monkeypatch, capsys):
+def test_full_run_discards_window_checkpoint(grid, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     requested_months = _write_strip_counter_scenario(grid)
     monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 2)
     replay_window = Window(0, 0, grid.width, 8)
@@ -825,7 +829,7 @@ def test_full_run_discards_window_checkpoint(grid, monkeypatch, capsys):
     )
 
     assert actual == _whole_grid_counter_values(requested_months, grid)
-    assert "does not match this replay; discarding it" in capsys.readouterr().out
+    assert "does not match this replay; discarding it" in caplog.text
 
 
 def test_detector_params_from_json_coerces_every_supported_field():

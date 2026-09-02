@@ -1,5 +1,6 @@
 """Render gap-filled monthly EVI composites as national and state frames."""
 
+import logging
 import os
 import tempfile
 from datetime import date
@@ -27,6 +28,8 @@ from agro_predictor.timelapse.grid import (
 )
 from agro_predictor.timelapse.manifest import load_manifest, save_manifest
 from agro_predictor.timelapse.styles import OUTSIDE_COLOR, STYLES, Style
+
+log = logging.getLogger(__name__)
 
 
 class FillState:
@@ -266,7 +269,7 @@ def render_range(
     for month in months:
         path = composite_path(month)
         if not path.exists():
-            print(f"Composite missing for {month}; skipping frame rendering")
+            log.info(f"Composite missing for {month}; skipping frame rendering")
             continue
 
         fill.update(_read_composite(path))

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, fields
@@ -15,6 +16,8 @@ from rasterio.windows import Window
 from agro_predictor import config
 from agro_predictor.timelapse import render
 from agro_predictor.timelapse.grid import GridSpec, national_mask
+
+log = logging.getLogger(__name__)
 
 BASELINE_YEARS = ("2000", "2001", "2002", "2003", "2004")
 THRESHOLD_EVI = 1500
@@ -287,7 +290,7 @@ def build_baseline(grid: GridSpec) -> None:
             month = f"{year}-{calendar_month}"
             path = render.composite_path(month)
             if not path.exists():
-                print(f"baseline {calendar_month}: no composite for {month}, skipping")
+                log.info(f"baseline {calendar_month}: no composite for {month}, skipping")
                 continue
             source_paths.append(path)
 
@@ -315,7 +318,7 @@ def _load_checkpoint(
         with path.open(encoding="utf-8") as source:
             payload = json.load(source)
     except (OSError, json.JSONDecodeError):
-        print(f"counter: checkpoint {path} is unreadable; discarding it")
+        log.warning(f"counter: checkpoint {path} is unreadable; discarding it")
         return None
 
     metadata_matches = (
@@ -351,7 +354,7 @@ def _load_checkpoint(
                 {month: attribution[month] for month in months_list},
             )
 
-    print(f"counter: checkpoint {path} does not match this replay; discarding it")
+    log.warning(f"counter: checkpoint {path} does not match this replay; discarding it")
     return None
 
 
@@ -750,7 +753,7 @@ def compute_counter(
         is_windowed=window is not None,
     )
     masked = effective_mask is not None
-    print(f"counter: detector={detector_id} params={detector}")
+    log.info(f"counter: detector={detector_id} params={detector}")
 
     missing_baselines = [
         calendar_month
@@ -782,7 +785,7 @@ def compute_counter(
     for month in months_list:
         path = render.composite_path(month)
         if not path.exists():
-            print(f"counter: composite missing for {month}, skipping (streak held)")
+            log.info(f"counter: composite missing for {month}, skipping (streak held)")
             composite_paths.append(None)
         else:
             composite_paths.append(path)
@@ -888,7 +891,7 @@ def compute_counter(
             counts=converted_pixels,
             attribution=attributed_pixels,
         )
-        print(f"counter: strip {strip_index + 1}/{total_strips} rows {row0}-{row0 + rows - 1}")
+        log.info(f"counter: strip {strip_index + 1}/{total_strips} rows {row0}-{row0 + rows - 1}")
 
     area_per_pixel = pixel_area_km2(grid)
     values = {

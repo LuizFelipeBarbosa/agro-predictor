@@ -1,3 +1,4 @@
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from types import SimpleNamespace
@@ -136,18 +137,19 @@ def test_open_month_without_published_assets_is_skipped(
     grid_spec,
     successful_pipeline,
     monkeypatch,
-    capsys,
+    caplog,
 ):
     def raise_no_assets(*args):
         raise fetch.NoAssetsPublished("No STAC assets matched requested band(s): EVI")
 
     monkeypatch.setattr(backfill.fetch, "fetch_month", raise_no_assets)
     monkeypatch.setattr(backfill, "month_is_open", lambda _month: True)
+    caplog.set_level(logging.INFO, logger="agro_predictor")
 
     state = backfill.process_month(MONTH, grid_spec)
 
     assert state == "open"
-    assert capsys.readouterr().out == (f"{MONTH}: open, no composites published yet; skipping\n")
+    assert f"{MONTH}: open, no composites published yet; skipping" in caplog.text
     month_manifest = manifest.load_manifest(MONTH, grid_spec.grid_id)
     assert month_manifest.data["stages"]["fetch"]["state"] == "pending"
     assert successful_pipeline["build"] == []
@@ -255,6 +257,49 @@ def test_run_backfill_renders_full_range_once_and_can_skip_rendering(
     render_calls.clear()
     backfill.run_backfill(requested_months, render=False)
     assert render_calls == []
+
+
+def test_parallel_backfill_configures_worker_logging(grid_spec, monkeypatch):
+    pool_calls = []
+
+    def recording_pool_factory(workers, **kwargs):
+        pool_calls.append((workers, kwargs))
+        return ThreadPoolExecutor(workers, **kwargs)
+
+    monkeypatch.setattr(backfill.grid, "load_grid", lambda: grid_spec)
+    monkeypatch.setattr(backfill, "process_month", lambda *_args, **_kwargs: "done")
+
+    backfill.run_backfill(
+        [MONTH],
+        render=False,
+        workers=2,
+        pool_factory=recording_pool_factory,
+    )
+
+    assert pool_calls == [
+        (2, {"initializer": backfill._configure_worker_logging}),
+    ]
+
+    root_logger = logging.getLogger()
+    previous_handlers = root_logger.handlers[:]
+    previous_level = root_logger.level
+    for handler in previous_handlers:
+        root_logger.removeHandler(handler)
+    try:
+        backfill._configure_worker_logging()
+
+        assert root_logger.level == logging.INFO
+        assert len(root_logger.handlers) == 1
+        handler = root_logger.handlers[0]
+        assert handler.stream is backfill.sys.stdout
+        assert handler.formatter._fmt == "%(message)s"
+    finally:
+        for handler in root_logger.handlers[:]:
+            root_logger.removeHandler(handler)
+            handler.close()
+        for handler in previous_handlers:
+            root_logger.addHandler(handler)
+        root_logger.setLevel(previous_level)
 
 
 def test_parallel_backfill_matches_sequential_manifests(

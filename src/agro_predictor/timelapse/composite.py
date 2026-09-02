@@ -1,5 +1,6 @@
 """Build fixed-grid monthly maximum-EVI composites."""
 
+import logging
 import math
 import os
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from rasterio.windows import from_bounds
 
 from agro_predictor.timelapse import months
 from agro_predictor.timelapse.grid import GridSpec
+
+log = logging.getLogger(__name__)
 
 RELIABILITY_KEEP = frozenset({0, 1})
 # To test a stricter quality threshold, change the constant above to frozenset({0}).
@@ -39,7 +42,7 @@ def _discover_inputs(month: str, cache_dir: Path) -> list[tuple[str, str, Path, 
             tile = evi_path.name[len(prefix) : -len(suffix)]
             reliability_path = cache_dir / (f"{prefix}{tile}_pixel_reliability_{date}.tif")
             if not reliability_path.exists():
-                print(
+                log.warning(
                     f"warning: no pixel_reliability for tile {tile} date {date}; "
                     "compositing EVI unmasked"
                 )
@@ -82,7 +85,7 @@ def _reproject_tile(
         clipped_right = min(right, grid_right)
         clipped_top = min(top, grid_top)
         if clipped_left >= clipped_right or clipped_bottom >= clipped_top:
-            print(f"warning: tile {tile} date {date} does not overlap the national grid")
+            log.warning(f"warning: tile {tile} date {date} does not overlap the national grid")
             return None
 
         window = from_bounds(
@@ -97,7 +100,7 @@ def _reproject_tile(
         col_stop = min(grid.width, math.ceil(window.col_off + window.width))
         row_stop = min(grid.height, math.ceil(window.row_off + window.height))
         if col_start >= col_stop or row_start >= row_stop:
-            print(f"warning: tile {tile} date {date} has an empty national-grid window")
+            log.warning(f"warning: tile {tile} date {date} has an empty national-grid window")
             return None
 
         destination = np.full(

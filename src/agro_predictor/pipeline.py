@@ -5,9 +5,9 @@ over HTTP during classification, so there is no separate download step.
 """
 
 import json
+import logging
 import os
 import tempfile
-import traceback
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -65,6 +65,8 @@ from agro_predictor.samples import (
     combine_samples,
     load_training_samples,
 )
+
+log = logging.getLogger(__name__)
 
 
 def build_cube(config: RunConfig):
@@ -132,7 +134,7 @@ def align_samples_to_cube(samples, cube):
             f"cycle (minimum {MIN_TIMELINE_STEPS}). Widen the date window."
         )
     trimmed = _trim_series_length(samples, cube_steps)
-    print(
+    log.info(
         f"Cube has {cube_steps} of {len(sample_timeline)} crop-year composites "
         "(recent ones not yet published); trimmed every training series to match."
     )
@@ -148,14 +150,14 @@ def load_era_samples(config: RunConfig, cube, csv_path: Path | None = None):
     csv_path = Path(config.samples_csv) if csv_path is None else Path(csv_path)
     rds_path, raw_path = era_cache_paths(csv_path, config.bands)
     if cache_is_current(rds_path, csv_path):
-        print(f"Era-sample cache hit: {rds_path}")
+        log.info(f"Era-sample cache hit: {rds_path}")
         return read_rds(str(rds_path))
 
     if cache_is_current(raw_path, csv_path):
-        print(f"Raw extraction cache hit: {raw_path}")
+        log.info(f"Raw extraction cache hit: {raw_path}")
         samples = read_rds(str(raw_path))
     else:
-        print(f"Extracting time series for {csv_path.name} (network-bound, be patient)...")
+        log.info(f"Extracting time series for {csv_path.name} (network-bound, be patient)...")
         samples = sits_get_data(
             cube,
             samples=str(csv_path),
@@ -167,11 +169,11 @@ def load_era_samples(config: RunConfig, cube, csv_path: Path | None = None):
     cube_steps = len(sits_timeline(cube))
     kept = _filter_full_series(samples, cube_steps)
     if len(kept) < len(samples):
-        print(f"{len(kept)} of {len(samples)} points yielded full {cube_steps}-step series")
+        log.info(f"{len(kept)} of {len(samples)} points yielded full {cube_steps}-step series")
     if len(kept) == 0:
         raise RuntimeError(f"no era samples yielded a full {cube_steps}-step time series")
     _save_rds(kept, rds_path)
-    print("Era training counts:", dict(_class_counts(kept)))
+    log.info(f"Era training counts: {dict(_class_counts(kept))}")
     return kept
 
 
@@ -271,7 +273,7 @@ def extract_labeled_samples(config: RunConfig):
     )
     rds_path = LABELS_CACHE_DIR / f"{key}.rds"
     if rds_path.exists():
-        print(f"Labeled-sample cache hit: {rds_path}")
+        log.info(f"Labeled-sample cache hit: {rds_path}")
         return read_rds(str(rds_path))
 
     _configure_gdal_http()
@@ -306,16 +308,16 @@ def extract_labeled_samples(config: RunConfig):
     samples = _filter_full_series(samples)
     filtered_count = len(samples)
     if filtered_count < original_count:
-        print(
+        log.warning(
             f"Warning: {filtered_count} of {original_count} labels yielded full series; "
             "dropped points may sit outside cube coverage or use a different date window"
         )
     if filtered_count == 0:
-        print("Warning: no labels yielded full series; labeled samples were not cached")
+        log.warning("Warning: no labels yielded full series; labeled samples were not cached")
         return None
 
     _save_rds(samples, rds_path)
-    print(
+    log.info(
         f"Extracted and cached {filtered_count} labeled samples "
         f"({filtered_count} of {original_count} yielded full series)"
     )
@@ -335,15 +337,17 @@ def load_run_samples(config: RunConfig):
     merged = combine_samples(canned, user)
     counts = _class_counts(merged)
     warned_labels = set()
-    print("Training sample counts:")
+    log.info("Training sample counts:")
     for label, count in counts.items():
-        print(f"{label}: {count}")
+        log.info(f"{label}: {count}")
         if count < 20:
-            print(f"Warning: {label} ({count}): too few to influence the map; add more points")
+            log.warning(
+                f"Warning: {label} ({count}): too few to influence the map; add more points"
+            )
             warned_labels.add(label)
     for label, count in _class_counts(user).items():
         if count < 20 and label not in warned_labels:
-            print(
+            log.warning(
                 f"Warning: {label} ({count} user-labeled samples): "
                 "too few to influence the map; add more points"
             )
@@ -451,10 +455,10 @@ def _smooth_probabilities(probs_cube, config: RunConfig, output_dir: Path):
         **smooth_kwargs,
     }
     if config.smooth_per_tile:
-        print("Applying Bayesian smoothing one tile at a time...")
+        log.info("Applying Bayesian smoothing one tile at a time...")
         smoothed = _smooth_per_tile(probs_cube, **smooth_call_kwargs)
     else:
-        print("Applying Bayesian smoothing...")
+        log.info("Applying Bayesian smoothing...")
         smoothed = sits_smooth(probs_cube, **smooth_call_kwargs)
     return smoothed
 
@@ -478,7 +482,7 @@ def _write_optional_review(
                 window=(config.start_date, config.end_date),
             )
         except Exception as error:  # noqa: BLE001 — review is optional after a finished run
-            print(f"Review export failed ({error}); run labels review for this run later.")
+            log.warning(f"Review export failed ({error}); run labels review for this run later.")
 
 
 def _apply_postprocessing(config: RunConfig, output_dir: Path) -> None:
@@ -495,17 +499,18 @@ def _apply_postprocessing(config: RunConfig, output_dir: Path) -> None:
                 prior=prior,
                 tau=config.prior_tau,
             )
-            print(f"Class prior: reclassified {prior_stats['pixels_changed']} pixel(s)")
+            log.info(f"Class prior: reclassified {prior_stats['pixels_changed']} pixel(s)")
         results = postprocess.constrain_footprints(
             output_dir,
             classes=config.footprint_classes,
             footprint_year=footprint_year,
         )
         for class_name, stats in results.items():
-            print(f"{class_name} constraint: reclassified {stats['reclassified_pixels']} pixel(s)")
-    except Exception:  # noqa: BLE001 — the classified map is already safe on disk
-        traceback.print_exc()
-        print(
+            log.info(
+                f"{class_name} constraint: reclassified {stats['reclassified_pixels']} pixel(s)"
+            )
+    except Exception:
+        log.exception(
             f"Postprocessing failed; run later: "
             f"agro-predictor constrain-urban --dir {output_dir} "
             f"(then re-run 'areas' and 'validate-map' to refresh stats)"
@@ -518,9 +523,9 @@ def run(config: RunConfig) -> Path:
     output_dir = config.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Building {config.collection} cube: {config.start_date} .. {config.end_date}")
+    log.info(f"Building {config.collection} cube: {config.start_date} .. {config.end_date}")
     cube = build_cube(config)
-    print("Loading training samples and training random forest...")
+    log.info("Loading training samples and training random forest...")
     labels_frame = load_labels()
     samples = _load_training_samples(config, cube, output_dir)
     samples = _maybe_rebalance(samples, config)
@@ -533,11 +538,11 @@ def run(config: RunConfig) -> Path:
         "multicores": config.multicores,
         "version": config.version,
     }
-    print(f"Classifying (memsize={config.memsize_gb}GB, multicores={config.multicores})...")
+    log.info(f"Classifying (memsize={config.memsize_gb}GB, multicores={config.multicores})...")
     probs = sits_classify(cube, ml_model=model, roi=load_roi(config.roi), **processing_kwargs)
     smoothed = _smooth_probabilities(probs, config, output_dir)
 
-    print("Labeling final map...")
+    log.info("Labeling final map...")
     class_map = sits_label_classification(smoothed, **processing_kwargs)
     labels = [str(label) for label in sits_labels(class_map)]
     runs.write_run_manifest(
@@ -565,7 +570,7 @@ def run(config: RunConfig) -> Path:
     _write_optional_review(config, output_dir, labels_frame, class_map, smoothed)
     _apply_postprocessing(config, output_dir)
     _finalize(output_dir, config.name, config)
-    print(f"Done. Outputs in {output_dir}")
+    log.info(f"Done. Outputs in {output_dir}")
     return output_dir
 
 
@@ -581,7 +586,7 @@ def _write_review_csv(
         dropped = len(labels_df) - len(filtered_labels)
         labels_df = filtered_labels
         if dropped:
-            print(f"{dropped} label(s) outside the run window excluded from review")
+            log.info(f"{dropped} label(s) outside the run window excluded from review")
 
     canonical = canonical_frame(labels_df)
     with tempfile.TemporaryDirectory() as scratch:
@@ -598,7 +603,7 @@ def _write_review_csv(
 
     matches = int(review["match"].sum())
     total = len(review)
-    print(f"review.csv: {matches} of {total} labeled points match the prediction")
+    log.info(f"review.csv: {matches} of {total} labeled points match the prediction")
     return dest
 
 
@@ -629,7 +634,7 @@ def export_review(run_name: str, version: str | None = None) -> Path:
     if training_labels_path.exists():
         training_labels = pd.read_csv(training_labels_path, keep_default_na=False)
         if not canonical_frame(training_labels).equals(canonical_frame(current_labels)):
-            print("Note: labels.csv has changed since this run was trained")
+            log.warning("Note: labels.csv has changed since this run was trained")
 
     label_map = {str(entry.code): entry.name for entry in manifest.legend}
     with tempfile.TemporaryDirectory() as scratch:
@@ -671,7 +676,7 @@ def export_review(run_name: str, version: str | None = None) -> Path:
                 window=window,
             )
         except Exception as bayes_error:  # noqa: BLE001 — raw probabilities are the fallback
-            print(f"Bayes review rebuild failed ({bayes_error}); trying raw probabilities.")
+            log.warning(f"Bayes review rebuild failed ({bayes_error}); trying raw probabilities.")
 
         try:
             probs_dir = _symlink_result_tifs(output_dir, scratch_dir, "probs")
@@ -733,12 +738,12 @@ def validate(config: RunConfig, holdout_csv: Path | None = None) -> None:
     counts = _class_counts(samples)
     excluded = {label: count for label, count in counts.items() if count < 5}
     for label, count in excluded.items():
-        print(f"Excluding {label} ({count} samples): fewer samples than folds")
+        log.info(f"Excluding {label} ({count} samples): fewer samples than folds")
     if excluded:
         included_labels = [label for label in counts if label not in excluded]
         samples = _filter_samples_by_labels(samples, included_labels)
 
-    print("Running 5-fold cross-validation (random forest)...")
+    log.info("Running 5-fold cross-validation (random forest)...")
     assessment = sits_kfold_validate(
         samples,
         folds=5,
@@ -746,7 +751,7 @@ def validate(config: RunConfig, holdout_csv: Path | None = None) -> None:
         multicores=config.multicores,
     )
     summary = sits_accuracy_summary(assessment)
-    print(summary)
+    log.info(summary)
 
     summary_text = str(summary)
     assessment_text = str(assessment)
@@ -757,7 +762,7 @@ def validate(config: RunConfig, holdout_csv: Path | None = None) -> None:
     validation_dir.mkdir(parents=True, exist_ok=True)
     summary_path = validation_dir / "summary.txt"
     summary_path.write_text(f"{summary_text.rstrip()}\n", encoding="utf-8")
-    print(f"Validation summary saved: {summary_path}")
+    log.info(f"Validation summary saved: {summary_path}")
 
 
 def _load_kfold_era_cache(config: RunConfig, csv_path: Path | None = None):
@@ -799,7 +804,7 @@ def _validate_holdout(config: RunConfig, holdout_csv: Path) -> None:
         train_samples, holdout_samples = _load_holdout_era_caches(config, train_csv, holdout_csv)
 
     train_samples = _maybe_rebalance(train_samples, config)
-    print("Running independent holdout validation (random forest)...")
+    log.info("Running independent holdout validation (random forest)...")
     assessment = sits_validate(
         train_samples,
         samples_validation=holdout_samples,
@@ -859,10 +864,10 @@ def _validate_holdout(config: RunConfig, holdout_csv: Path) -> None:
     )
     summary_path = validation_dir / "summary.txt"
     summary_path.write_text(summary_text, encoding="utf-8")
-    print(f"Overall accuracy: {metrics['overall_accuracy']:.4f}")
-    print(f"Kappa: {metrics['kappa']:.4f}")
-    print(per_class.to_string())
-    print(f"Validation artifacts saved: {validation_dir}")
+    log.info(f"Overall accuracy: {metrics['overall_accuracy']:.4f}")
+    log.info(f"Kappa: {metrics['kappa']:.4f}")
+    log.info(per_class.to_string())
+    log.info(f"Validation artifacts saved: {validation_dir}")
 
 
 def _load_holdout_era_caches(config: RunConfig, train_csv: Path, holdout_csv: Path):
@@ -929,10 +934,9 @@ def _finalize(output_dir: Path, name: str, config: RunConfig) -> None:
         clip = False
     try:
         areas.compute_run_areas(output_dir, state=state, clip=clip)
-    except Exception:  # noqa: BLE001 — classification outputs are already safely written
-        traceback.print_exc()
+    except Exception:
         if clip:
             command = f"agro-predictor areas --dir {output_dir} --state {state}"
         else:
             command = f"agro-predictor areas --dir {output_dir} --no-clip"
-        print(f"Areas/preview failed; outputs are safe. Re-run later: {command}")
+        log.exception(f"Areas/preview failed; outputs are safe. Re-run later: {command}")

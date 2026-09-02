@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 
 import numpy as np
@@ -189,11 +190,12 @@ def test_existing_frames_are_skipped_unless_force(grid, synthetic_geometry):
     assert output_path.stat().st_mtime_ns != 1
 
 
-def test_missing_composite_is_skipped_without_manifest_or_frame(grid, synthetic_geometry, capsys):
+def test_missing_composite_is_skipped_without_manifest_or_frame(grid, synthetic_geometry, caplog):
     month = "2006-03"
+    caplog.set_level(logging.INFO, logger="agro_predictor")
 
     render.render_range([month], targets={"national"})
 
-    assert "Composite missing" in capsys.readouterr().out
+    assert "Composite missing" in caplog.text
     assert not render.national_frame_paths(month, "natural")[0].exists()
     assert not manifest_path(month).exists()

@@ -1,3 +1,4 @@
+import logging
 import shutil
 
 import numpy as np
@@ -156,7 +157,7 @@ def test_reliability_masks_disqualified_pixels(tmp_path, grid):
     assert stats.valid_px_frac == 1 / (grid.width * grid.height)
 
 
-def test_evi_without_reliability_is_composited_unmasked(tmp_path, grid, capsys):
+def test_evi_without_reliability_is_composited_unmasked(tmp_path, grid, caplog):
     _write_tile(
         tmp_path,
         grid,
@@ -169,12 +170,13 @@ def test_evi_without_reliability_is_composited_unmasked(tmp_path, grid, capsys):
         nodata=grid.nodata,
     )
     destination = tmp_path / "unmasked.tif"
+    caplog.set_level(logging.INFO, logger="agro_predictor")
 
     stats = build_month_composite(MONTH, grid, tmp_path, destination)
 
     with rasterio.open(destination) as dataset:
         assert dataset.read(1)[2, 3:6].tolist() == [150, 250, 350]
-    assert "compositing EVI unmasked" in capsys.readouterr().out
+    assert "compositing EVI unmasked" in caplog.text
     assert stats.tiles_included == ("unmasked-tile",)
 
 
@@ -248,7 +250,7 @@ def test_verify_composite_rejects_corrupt_and_wrong_grid_files(tmp_path, grid):
     assert not verify_composite(wrong_grid, grid)
 
 
-def test_nonoverlapping_tile_is_excluded_from_stats(tmp_path, grid, capsys):
+def test_nonoverlapping_tile_is_excluded_from_stats(tmp_path, grid, caplog):
     _write_evi_with_reliability(
         tmp_path,
         grid,
@@ -259,12 +261,13 @@ def test_nonoverlapping_tile_is_excluded_from_stats(tmp_path, grid, capsys):
         col=500,
     )
     destination = tmp_path / "outside.tif"
+    caplog.set_level(logging.INFO, logger="agro_predictor")
 
     stats = build_month_composite(MONTH, grid, tmp_path, destination)
 
     with rasterio.open(destination) as dataset:
         assert np.all(dataset.read(1) == grid.nodata)
-    assert "does not overlap the national grid" in capsys.readouterr().out
+    assert "does not overlap the national grid" in caplog.text
     assert stats.valid_px_frac == 0.0
     assert stats.tiles_included == ()
     assert stats.dates_used == ()
