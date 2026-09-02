@@ -32,9 +32,7 @@ class Run(Base):
 class Candidate(Base):
     __tablename__ = "candidates"
     __table_args__ = (
-        UniqueConstraint(
-            "run_id", "source_tile", "row_idx", "col_idx", name="uq_candidate_pixel"
-        ),
+        UniqueConstraint("run_id", "source_tile", "row_idx", "col_idx", name="uq_candidate_pixel"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -77,9 +75,7 @@ class Annotation(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )
-    superseded_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
@@ -99,9 +95,7 @@ class Export(Base):
 
 class SplitCell(Base):
     __tablename__ = "split_cells"
-    __table_args__ = (
-        UniqueConstraint("cell_lon", "cell_lat", name="uq_split_cell_coordinates"),
-    )
+    __table_args__ = (UniqueConstraint("cell_lon", "cell_lat", name="uq_split_cell_coordinates"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     cell_lon: Mapped[int] = mapped_column(Integer, nullable=False)

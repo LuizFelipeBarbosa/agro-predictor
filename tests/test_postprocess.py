@@ -155,9 +155,7 @@ def test_builtup_just_outside_tile_protects_edge_urban_pixel(make_run_dir, tmp_p
     assert stats["kept_pixels"] == 1
     assert stats["reclassified_pixels"] == 0
     assert stats["unresolved_pixels"] == 0
-    assert stats["tiles"] == [
-        {"tile": _class_path(run_dir).name, "reclassified": 0}
-    ]
+    assert stats["tiles"] == [{"tile": _class_path(run_dir).name, "reclassified": 0}]
     with rasterio.open(_class_path(run_dir)) as source:
         assert source.read(1)[2, 0] == 3
 
@@ -248,9 +246,7 @@ def test_urban_constraint_json_matches_returned_stats(make_run_dir):
 
     stats = postprocess.constrain_urban(run_dir, max_distance_m=1250.0)
 
-    payload = json.loads(
-        (run_dir / "urban_constraint.json").read_text(encoding="utf-8")
-    )
+    payload = json.loads((run_dir / "urban_constraint.json").read_text(encoding="utf-8"))
     assert payload == stats
 
 

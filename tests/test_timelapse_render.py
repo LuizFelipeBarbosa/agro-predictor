@@ -96,9 +96,7 @@ def test_fill_state_observes_carries_and_expires_values(grid):
     assert fill.filled[4, 5] == 4321
 
 
-def test_national_frames_are_even_masked_and_differ_only_at_boundaries(
-    grid, synthetic_geometry
-):
+def test_national_frames_are_even_masked_and_differ_only_at_boundaries(grid, synthetic_geometry):
     land, boundaries, _ = synthetic_geometry
     month = "2003-07"
     write_composite(grid, month, np.full((grid.height, grid.width), 4500, dtype=np.int16))
@@ -136,9 +134,7 @@ def test_national_frames_are_even_masked_and_differ_only_at_boundaries(
     assert manifest["stages"]["render"]["natural"]["national_nb"] is True
 
 
-def test_state_frame_is_transparent_outside_mask_and_has_boundary_stroke(
-    grid, synthetic_geometry
-):
+def test_state_frame_is_transparent_outside_mask_and_has_boundary_stroke(grid, synthetic_geometry):
     _, _, state = synthetic_geometry
     month = "2004-01"
     write_composite(grid, month, np.full((grid.height, grid.width), 5000, dtype=np.int16))

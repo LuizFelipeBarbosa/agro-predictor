@@ -54,8 +54,7 @@ def _check_r_packages() -> str:
         )
         if result.returncode != 0:
             raise RuntimeError(
-                f"R package '{package}' is not installed. "
-                "Run: Rscript scripts/install_r_packages.R"
+                f"R package '{package}' is not installed. Run: Rscript scripts/install_r_packages.R"
             )
         versions.append(f"{package} {result.stdout.strip()}")
     return ", ".join(versions)

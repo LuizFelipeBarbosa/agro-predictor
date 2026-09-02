@@ -146,9 +146,7 @@ def test_open_month_without_published_assets_is_skipped(
     state = backfill.process_month(MONTH, grid_spec)
 
     assert state == "open"
-    assert capsys.readouterr().out == (
-        f"{MONTH}: open, no composites published yet; skipping\n"
-    )
+    assert capsys.readouterr().out == (f"{MONTH}: open, no composites published yet; skipping\n")
     month_manifest = manifest.load_manifest(MONTH, grid_spec.grid_id)
     assert month_manifest.data["stages"]["fetch"]["state"] == "pending"
     assert successful_pipeline["build"] == []

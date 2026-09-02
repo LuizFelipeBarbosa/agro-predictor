@@ -108,9 +108,7 @@ def filter_assets_to_roi(assets: list[dict], roi) -> list[dict]:
 
     loaded = load_roi(roi)
     if isinstance(loaded, dict):
-        geometry = box(
-            loaded["lon_min"], loaded["lat_min"], loaded["lon_max"], loaded["lat_max"]
-        )
+        geometry = box(loaded["lon_min"], loaded["lat_min"], loaded["lon_max"], loaded["lat_max"])
     else:
         geometry = loaded.geometry.union_all()
 
@@ -120,8 +118,7 @@ def filter_assets_to_roi(assets: list[dict], roi) -> list[dict]:
         if tile not in tile_ok:
             bbox = asset.get("bbox")
             tile_ok[tile] = (
-                bbox is None
-                or geometry.intersection(box(*bbox)).area >= MIN_TILE_OVERLAP_DEG2
+                bbox is None or geometry.intersection(box(*bbox)).area >= MIN_TILE_OVERLAP_DEG2
             )
     dropped = sorted(tile for tile, ok in tile_ok.items() if not ok)
     if dropped:

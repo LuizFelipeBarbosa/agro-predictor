@@ -29,9 +29,7 @@ class CompositeStats:
     dates_used: tuple[str, ...]
 
 
-def _discover_inputs(
-    month: str, cache_dir: Path
-) -> list[tuple[str, str, Path, Path | None]]:
+def _discover_inputs(month: str, cache_dir: Path) -> list[tuple[str, str, Path, Path | None]]:
     inputs = []
     prefix = "TERRA_MODIS_"
     for composite_date in months.composite_dates_for_month(month):
@@ -39,9 +37,7 @@ def _discover_inputs(
         suffix = f"_EVI_{date}.tif"
         for evi_path in sorted(cache_dir.glob(f"{prefix}*_EVI_{date}.tif")):
             tile = evi_path.name[len(prefix) : -len(suffix)]
-            reliability_path = cache_dir / (
-                f"{prefix}{tile}_pixel_reliability_{date}.tif"
-            )
+            reliability_path = cache_dir / (f"{prefix}{tile}_pixel_reliability_{date}.tif")
             if not reliability_path.exists():
                 print(
                     f"warning: no pixel_reliability for tile {tile} date {date}; "
@@ -158,9 +154,7 @@ def build_month_composite(
         dates_used.add(date)
         del projected, tile_data
 
-    valid_px_frac = float(np.count_nonzero(national != grid.nodata)) / (
-        grid.width * grid.height
-    )
+    valid_px_frac = float(np.count_nonzero(national != grid.nodata)) / (grid.width * grid.height)
 
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)

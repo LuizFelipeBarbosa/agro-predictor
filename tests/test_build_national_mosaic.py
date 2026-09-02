@@ -20,9 +20,7 @@ sys.modules[SPEC.name] = mosaic_builder
 SPEC.loader.exec_module(mosaic_builder)
 
 PX = mosaic_builder.PX
-RASTER_CRS = CRS.from_proj4(
-    "+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs"
-)
+RASTER_CRS = CRS.from_proj4("+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs")
 LEFT = -5_000_000
 TOP = -2_000_000
 
@@ -42,9 +40,7 @@ def _write_state(
     suffix = "" if version == 1 else f"-v{version}"
     run_dir = output_root / f"{uf.lower()}-{end_year - 1}-{end_year}{suffix}"
     run_dir.mkdir(parents=True)
-    (run_dir / "run_labels.json").write_text(
-        json.dumps({"labels": labels}), encoding="utf-8"
-    )
+    (run_dir / "run_labels.json").write_text(json.dumps({"labels": labels}), encoding="utf-8")
     transform = from_origin(LEFT + col_offset * PX, TOP - row_offset * PX, PX, PX)
     if raster_names is None:
         raster_names = (f"{run_dir.name}_class_mosaic_clipped.tif",)
@@ -78,9 +74,7 @@ def test_luts_remap_different_local_orders_and_background():
 
     first_local = np.array([[1, 2, 0, 255]], dtype=np.uint8)
     second_local = np.array([[2, 1, 0, 255]], dtype=np.uint8)
-    expected = np.array(
-        [[global_code["Forest"], global_code["Cerrado"], 0, 0]], dtype=np.uint8
-    )
+    expected = np.array([[global_code["Forest"], global_code["Cerrado"], 0, 0]], dtype=np.uint8)
     np.testing.assert_array_equal(first_lut[first_local], expected)
     np.testing.assert_array_equal(second_lut[second_local], expected)
 
@@ -157,9 +151,7 @@ def test_build_mosaic_offsets_overlap_and_records_skipped_state(tmp_path):
 def test_build_mosaic_falls_back_to_single_tile_file(tmp_path):
     output_root = tmp_path / "output"
     data = np.array([[1, 2, 0, 255]], dtype=np.uint8)
-    raster_name = (
-        "TERRA_MODIS_013010_2001-09-14_2002-08-29_class_v1_clipped.tif"
-    )
+    raster_name = "TERRA_MODIS_013010_2001-09-14_2002-08-29_class_v1_clipped.tif"
     run_dir = _write_state(
         output_root,
         "DF",
@@ -169,9 +161,7 @@ def test_build_mosaic_falls_back_to_single_tile_file(tmp_path):
         raster_names=(raster_name,),
     )
 
-    result = mosaic_builder.build_national_mosaic(
-        2002, ("DF",), output_root, tmp_path / "national"
-    )
+    result = mosaic_builder.build_national_mosaic(2002, ("DF",), output_root, tmp_path / "national")
 
     global_code = mosaic_builder.build_global_code_map(config.CLASSES)
     expected = np.array(
@@ -233,9 +223,7 @@ def test_unknown_run_label_fails_loudly_with_context(tmp_path):
     )
 
     with pytest.raises(RuntimeError, match=r"UF RR.*rr-2001-2002.*Alien_Class"):
-        mosaic_builder.build_national_mosaic(
-            2002, ("RR",), output_root, tmp_path / "national"
-        )
+        mosaic_builder.build_national_mosaic(2002, ("RR",), output_root, tmp_path / "national")
 
 
 def test_compute_stats_uses_classified_pixels_and_pinned_pixel_area():

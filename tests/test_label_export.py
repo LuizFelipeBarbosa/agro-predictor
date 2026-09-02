@@ -130,9 +130,7 @@ def _build_and_annotate_decisions(client):
                 "imagery_item_id": "scene-42",
                 "imagery_date": "2024-02-03",
             }
-        response = client.post(
-            f"/api/candidates/{candidate['id']}/annotations", json=body
-        )
+        response = client.post(f"/api/candidates/{candidate['id']}/annotations", json=body)
         assert response.status_code == 200, response.text
         reviewed.append((candidate, response.json()))
     return reviewed
@@ -144,9 +142,7 @@ def test_export_api_exports_only_confirm_correct_with_exact_provenance(
     client, _, _ = export_api_context
     reviewed = _build_and_annotate_decisions(client)
 
-    response = client.post(
-        "/api/runs/test-run/exports", json={"created_by": "test-suite"}
-    )
+    response = client.post("/api/runs/test-run/exports", json={"created_by": "test-suite"})
 
     assert response.status_code == 200, response.text
     result = response.json()
@@ -165,15 +161,10 @@ def test_export_api_exports_only_confirm_correct_with_exact_provenance(
         "web-labeler:reviewer-0:test-run",
         "web-labeler:reviewer-1:test-run",
     }
-    confirm_note = exported.loc[
-        exported["note"].str.startswith("decision=confirm"), "note"
-    ].item()
-    correct_note = exported.loc[
-        exported["note"].str.startswith("decision=correct"), "note"
-    ].item()
+    confirm_note = exported.loc[exported["note"].str.startswith("decision=confirm"), "note"].item()
+    correct_note = exported.loc[exported["note"].str.startswith("decision=correct"), "note"].item()
     assert confirm_note == (
-        f"decision=confirm; candidate={reviewed[0][0]['id']}; "
-        "imagery=scene-42@2024-02-03"
+        f"decision=confirm; candidate={reviewed[0][0]['id']}; imagery=scene-42@2024-02-03"
     )
     assert correct_note == f"decision=correct; candidate={reviewed[1][0]['id']}"
     assert set(exported["added_on"]) == {date.today().isoformat()}  # noqa: DTZ011
@@ -187,9 +178,7 @@ def test_export_api_exports_only_confirm_correct_with_exact_provenance(
     assert client.get("/api/exports/999999").status_code == 404
 
 
-def test_export_uses_latest_active_revision_and_excludes_superseded(
-    tmp_path, make_run_dir
-):
+def test_export_uses_latest_active_revision_and_excludes_superseded(tmp_path, make_run_dir):
     run_dir = make_run_dir()
     application = create_app(
         db_path=tmp_path / "labeler.sqlite",
@@ -198,9 +187,7 @@ def test_export_uses_latest_active_revision_and_excludes_superseded(
     )
     run_id = _seed_run(application, run_dir)
     with application.state.session_factory() as session:
-        candidates = [
-            _candidate(run_id, index, -54.0 + index, -20.0) for index in range(3)
-        ]
+        candidates = [_candidate(run_id, index, -54.0 + index, -20.0) for index in range(3)]
         session.add_all(candidates)
         session.flush()
         session.add_all(
@@ -229,9 +216,7 @@ def test_export_uses_latest_active_revision_and_excludes_superseded(
         labels_dir=tmp_path / "labels",
     )
     frames = [pd.read_csv(result.training_path), pd.read_csv(result.holdout_path)]
-    exported = pd.concat(
-        [frame for frame in frames if not frame.empty], ignore_index=True
-    )
+    exported = pd.concat([frame for frame in frames if not frame.empty], ignore_index=True)
 
     assert len(exported) == 2
     assert set(exported["label"]) == {"Forest", "Pasture"}
@@ -261,9 +246,7 @@ def test_export_rejects_run_with_unknown_window(tmp_path, make_run_dir):
     application.state.engine.dispose()
 
 
-def test_frozen_split_keeps_old_and_same_cell_points_together(
-    tmp_path, make_run_dir
-):
+def test_frozen_split_keeps_old_and_same_cell_points_together(tmp_path, make_run_dir):
     run_dir = make_run_dir()
     application = create_app(
         db_path=tmp_path / "labeler.sqlite",
@@ -390,9 +373,7 @@ def test_first_single_cell_export_keeps_every_point_in_train(tmp_path, make_run_
     application.state.engine.dispose()
 
 
-def test_starvation_guard_split_cells_remain_frozen_on_reexport(
-    tmp_path, make_run_dir
-):
+def test_starvation_guard_split_cells_remain_frozen_on_reexport(tmp_path, make_run_dir):
     run_dir = make_run_dir()
     application = create_app(
         db_path=tmp_path / "labeler.sqlite",
@@ -412,14 +393,10 @@ def test_starvation_guard_split_cells_remain_frozen_on_reexport(
     first_buckets = _export_buckets(first)
     with application.state.session_factory() as session:
         stored_before = {
-            (cell.cell_lon, cell.cell_lat): cell.bucket
-            for cell in session.query(SplitCell).all()
+            (cell.cell_lon, cell.cell_lat): cell.bucket for cell in session.query(SplitCell).all()
         }
 
-    same_cell_points = [
-        (longitude + 0.01, latitude + 0.01)
-        for longitude, latitude in first_points
-    ]
+    same_cell_points = [(longitude + 0.01, latitude + 0.01) for longitude, latitude in first_points]
     _add_confirmed_points(application, run_id, same_cell_points, offset=100)
     second = exports.export_run(
         "test-run",
@@ -435,8 +412,7 @@ def test_starvation_guard_split_cells_remain_frozen_on_reexport(
         assert second_buckets[same_cell_point] == first_buckets[old_point]
     with application.state.session_factory() as session:
         stored_after = {
-            (cell.cell_lon, cell.cell_lat): cell.bucket
-            for cell in session.query(SplitCell).all()
+            (cell.cell_lon, cell.cell_lat): cell.bucket for cell in session.query(SplitCell).all()
         }
     assert stored_after == stored_before
     application.state.engine.dispose()

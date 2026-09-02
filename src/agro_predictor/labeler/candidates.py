@@ -167,14 +167,10 @@ class _WindowCandidateFactory:
             native_x=float(self.native_x[position]),
             native_y=float(self.native_y[position]),
             longitude=(
-                None
-                if self.longitude_values is None
-                else float(self.longitude_values[position])
+                None if self.longitude_values is None else float(self.longitude_values[position])
             ),
             latitude=(
-                None
-                if self.latitude_values is None
-                else float(self.latitude_values[position])
+                None if self.latitude_values is None else float(self.latitude_values[position])
             ),
             predicted_label=self.code_names[code],
             probabilities=tuple(float(value) for value in self.normalized[:, position]),
@@ -207,7 +203,9 @@ def _validate_options(
     high_confidence_threshold: float,
 ) -> dict[int, str]:
     if strategy not in STRATEGIES:
-        raise ValueError(f"Unknown strategy {strategy!r}. Valid strategies: {', '.join(STRATEGIES)}")
+        raise ValueError(
+            f"Unknown strategy {strategy!r}. Valid strategies: {', '.join(STRATEGIES)}"
+        )
     if count < 0:
         raise ValueError("count must be non-negative")
     if min_distance_m < 0:
@@ -226,9 +224,7 @@ def _validate_options(
         selected_names = set(classes)
     else:
         selected_names = set(legend_names)
-    return {
-        entry.code: entry.name for entry in manifest.legend if entry.name in selected_names
-    }
+    return {entry.code: entry.name for entry in manifest.legend if entry.name in selected_names}
 
 
 def _load_exclusion_coordinates(exclude_points) -> tuple[np.ndarray, np.ndarray]:
@@ -268,9 +264,7 @@ def _validate_raster_pair(probability_source, class_source, class_count: int, ti
         raise RuntimeError(f"Class raster for tile {tile} must have exactly one band")
     if probability_source.shape != class_source.shape:
         raise RuntimeError(f"Probability and class rasters for tile {tile} have different shapes")
-    if not probability_source.transform.almost_equals(
-        class_source.transform, precision=1e-7
-    ):
+    if not probability_source.transform.almost_equals(class_source.transform, precision=1e-7):
         raise RuntimeError(
             f"Probability and class rasters for tile {tile} have different transforms"
         )
@@ -361,9 +355,7 @@ def _scan_tile(
             math.ceil(max(allocations.values(), default=0) / max(len(code_names), 1))
             * _OVERSAMPLE_FACTOR,
         )
-        stratified_pool_limit = max(
-            _OVERSAMPLE_FACTOR, allocations.get("stratified", 0)
-        )
+        stratified_pool_limit = max(_OVERSAMPLE_FACTOR, allocations.get("stratified", 0))
 
         for _, window in probability_source.block_windows():
             probability_values = probability_source.read(window=window).astype(np.float64)
@@ -461,9 +453,7 @@ def _scan_tile(
                     pool = pools["uncertainty"].setdefault(
                         class_name, _BoundedPool(class_pool_limit)
                     )
-                    selected = _lowest_indices(
-                        class_indices, margins, rows, cols, pool.limit
-                    )
+                    selected = _lowest_indices(class_indices, margins, rows, cols, pool.limit)
                     for position in selected:
                         tie = (tile_index, int(rows[position]), int(cols[position]))
                         pool.offer(
@@ -473,9 +463,7 @@ def _scan_tile(
                         )
 
                 if allocations.get("high_confidence", 0):
-                    eligible = class_indices[
-                        confidence[class_indices] >= high_confidence_threshold
-                    ]
+                    eligible = class_indices[confidence[class_indices] >= high_confidence_threshold]
                     if len(eligible):
                         pool = pools["high_confidence"].setdefault(
                             class_name, _BoundedPool(class_pool_limit)
@@ -593,9 +581,7 @@ def _candidate_spec(
     class_names: tuple[str, ...],
 ) -> CandidateSpec:
     if raw.longitude is None or raw.latitude is None:
-        longitude, latitude = _to_wgs84(
-            context.crs, [raw.native_x], [raw.native_y]
-        )
+        longitude, latitude = _to_wgs84(context.crs, [raw.native_x], [raw.native_y])
         center_longitude = float(longitude[0])
         center_latitude = float(latitude[0])
     else:
@@ -604,8 +590,7 @@ def _candidate_spec(
 
     corner_offsets = ("ul", "ur", "lr", "ll")
     native_corners = [
-        xy(context.transform, raw.row_idx, raw.col_idx, offset=offset)
-        for offset in corner_offsets
+        xy(context.transform, raw.row_idx, raw.col_idx, offset=offset) for offset in corner_offsets
     ]
     corner_longitudes, corner_latitudes = _to_wgs84(
         context.crs,
@@ -614,14 +599,10 @@ def _candidate_spec(
     )
     ring = [
         [float(longitude), float(latitude)]
-        for longitude, latitude in zip(
-            corner_longitudes, corner_latitudes, strict=True
-        )
+        for longitude, latitude in zip(corner_longitudes, corner_latitudes, strict=True)
     ]
     ring.append(ring[0].copy())
-    footprint = json.dumps(
-        {"type": "Polygon", "coordinates": [ring]}, separators=(",", ":")
-    )
+    footprint = json.dumps({"type": "Polygon", "coordinates": [ring]}, separators=(",", ":"))
 
     return CandidateSpec(
         source_tile=raw.source_tile,
@@ -741,8 +722,12 @@ def _persist_candidates(
             ]
             if not rows:
                 return 0, 0
-            statement = sqlite_insert(Candidate).values(rows).on_conflict_do_nothing(
-                index_elements=["run_id", "source_tile", "row_idx", "col_idx"]
+            statement = (
+                sqlite_insert(Candidate)
+                .values(rows)
+                .on_conflict_do_nothing(
+                    index_elements=["run_id", "source_tile", "row_idx", "col_idx"]
+                )
             )
             result = session.execute(statement)
             inserted = result.rowcount
@@ -790,9 +775,7 @@ def build_candidates(
         )
 
     exclusion_longitudes, exclusion_latitudes = _load_exclusion_coordinates(exclude_points)
-    pools: dict[str, dict[object, _BoundedPool]] = {
-        component: {} for component in allocations
-    }
+    pools: dict[str, dict[object, _BoundedPool]] = {component: {} for component in allocations}
     contexts: dict[str, _TileContext] = {}
     rng = np.random.default_rng(seed)
     for tile_index, class_result in enumerate(class_results):
@@ -812,9 +795,7 @@ def build_candidates(
         )
 
     class_names = tuple(entry.name for entry in manifest.legend)
-    selected = _select_candidates(
-        allocations, pools, contexts, min_distance_m, class_names
-    )
+    selected = _select_candidates(allocations, pools, contexts, min_distance_m, class_names)
     inserted, skipped_existing = _persist_candidates(manifest, selected, Path(db_path))
     per_class = Counter(candidate.predicted_label for candidate in selected)
     per_strategy = Counter(candidate.strategy for candidate in selected)

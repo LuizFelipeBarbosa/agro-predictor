@@ -301,10 +301,7 @@ def _output_is_complete(path: Path, source: ProbabilityTile, expected_count: int
                 return False
             output.read(window=Window(output.width - 1, output.height - 1, 1, 1))
         probs_valid = _valid_pixel_fraction(source.path)
-        if (
-            probs_valid > 0
-            and _valid_pixel_fraction(path) < MIN_VALID_PIXEL_RATIO * probs_valid
-        ):
+        if probs_valid > 0 and _valid_pixel_fraction(path) < MIN_VALID_PIXEL_RATIO * probs_valid:
             return False
     except (OSError, rasterio.errors.RasterioError):
         return False
@@ -330,9 +327,7 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
 def _assert_sources_unchanged(artifacts: RunArtifacts) -> None:
     current = {
         "model": _fingerprint(artifacts.run_dir / "model.rds"),
-        "probabilities": {
-            tile.tile: _fingerprint(tile.path) for tile in artifacts.tiles
-        },
+        "probabilities": {tile.tile: _fingerprint(tile.path) for tile in artifacts.tiles},
         "labels": list(artifacts.labels),
     }
     if current != artifacts.source_fingerprint:
@@ -417,10 +412,14 @@ def _checkpoint_matches(
     expected_count: int,
 ) -> bool:
     return (
-        isinstance(checkpoint, dict)
-        and checkpoint.get("output") == _fingerprint(output_path)
-        and _output_is_complete(output_path, source, expected_count)
-    ) if output_path.exists() else False
+        (
+            isinstance(checkpoint, dict)
+            and checkpoint.get("output") == _fingerprint(output_path)
+            and _output_is_complete(output_path, source, expected_count)
+        )
+        if output_path.exists()
+        else False
+    )
 
 
 def _recover_run(args: argparse.Namespace, run_dir: Path) -> None:
@@ -447,13 +446,17 @@ def _recover_run(args: argparse.Namespace, run_dir: Path) -> None:
         and previous.get("source") == artifacts.source_fingerprint
         and previous.get("parameters") == parameters
     )
-    state = previous if state_is_current else {
-        "schema_version": STATE_VERSION,
-        "source": artifacts.source_fingerprint,
-        "parameters": parameters,
-        "tiles": {},
-        "complete": False,
-    }
+    state = (
+        previous
+        if state_is_current
+        else {
+            "schema_version": STATE_VERSION,
+            "source": artifacts.source_fingerprint,
+            "parameters": parameters,
+            "tiles": {},
+            "complete": False,
+        }
+    )
     if not state_is_current:
         print("Existing derived outputs have no matching recovery checkpoint; rebuilding them.")
         _write_json(state_path, state)
@@ -483,9 +486,7 @@ def _recover_run(args: argparse.Namespace, run_dir: Path) -> None:
                 smoothness=args.smooth_smoothness,
             )
             _assert_sources_unchanged(artifacts)
-            if not _output_is_complete(
-                tile.bayes_path, tile, expected_count=len(artifacts.labels)
-            ):
+            if not _output_is_complete(tile.bayes_path, tile, expected_count=len(artifacts.labels)):
                 raise RuntimeError(f"smoothing did not create a complete {tile.bayes_path}")
             tile_state["bayes"] = {
                 "output": _fingerprint(tile.bayes_path),

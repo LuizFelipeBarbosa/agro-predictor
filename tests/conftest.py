@@ -8,9 +8,7 @@ from rasterio.crs import CRS
 from rasterio.transform import from_origin
 
 PIXEL_SIZE = 231.65635826
-RASTER_CRS = CRS.from_proj4(
-    "+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs"
-)
+RASTER_CRS = CRS.from_proj4("+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs")
 TRANSFORM = from_origin(-5_000_000, -2_000_000, PIXEL_SIZE, PIXEL_SIZE)
 CLASS_DATA = np.array(
     [

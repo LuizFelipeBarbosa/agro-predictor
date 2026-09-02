@@ -34,10 +34,7 @@ def month_range(start: str, end: str) -> list[str]:
 def composite_dates_for_month(month: str) -> list[date]:
     """Return MOD13Q1 composite start dates within a calendar month."""
     start = _month_start(month)
-    if start.month == 12:
-        end = date(start.year + 1, 1, 1)
-    else:
-        end = date(start.year, start.month + 1, 1)
+    end = date(start.year + 1, 1, 1) if start.month == 12 else date(start.year, start.month + 1, 1)
 
     year_start = date(start.year, 1, 1)
     composites = (

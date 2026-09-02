@@ -223,15 +223,12 @@ def test_cli_counter_dispatches_range_and_prints_output(grid, monkeypatch, tmp_p
     monkeypatch.setattr(
         cli.counter,
         "compute_counter",
-        lambda requested_months, loaded_grid: calls.append(
-            (requested_months, loaded_grid)
-        )
-        or output_path,
+        lambda requested_months, loaded_grid: (
+            calls.append((requested_months, loaded_grid)) or output_path
+        ),
     )
 
-    result = cli.handle(
-        _parse("counter", "--from", "2020-01", "--to", "2020-02")
-    )
+    result = cli.handle(_parse("counter", "--from", "2020-01", "--to", "2020-02"))
 
     assert result == 0
     assert calls == [(["2020-01", "2020-02"], grid)]
@@ -253,9 +250,7 @@ def test_cli_counter_surfaces_missing_baseline_error(grid, monkeypatch, capsys):
 
     monkeypatch.setattr(cli.counter, "compute_counter", raise_missing_baseline)
 
-    result = cli.handle(
-        _parse("counter", "--from", "2020-01", "--to", "2020-01")
-    )
+    result = cli.handle(_parse("counter", "--from", "2020-01", "--to", "2020-01"))
 
     output = capsys.readouterr().out
     assert result == 1

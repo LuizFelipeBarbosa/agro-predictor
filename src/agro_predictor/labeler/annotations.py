@@ -163,7 +163,9 @@ def get_candidate(candidate_id: int, request: Request) -> CandidateResponse:
 
 
 def _selected_label(body: AnnotationRequest) -> str | None:
-    selectable = tuple(entry.name for entry in class_catalog.load_catalog() if entry.human_selectable)
+    selectable = tuple(
+        entry.name for entry in class_catalog.load_catalog() if entry.human_selectable
+    )
     valid_names = ", ".join(selectable)
     if body.decision != "correct":
         if body.selected_label is not None:
@@ -230,9 +232,7 @@ def create_annotation(
 
         revision = 1 + (
             session.scalar(
-                select(func.max(Annotation.revision)).where(
-                    Annotation.candidate_id == candidate.id
-                )
+                select(func.max(Annotation.revision)).where(Annotation.candidate_id == candidate.id)
             )
             or 0
         )

@@ -147,9 +147,7 @@ def create_app(
     application.state.output_root = Path(output_root)
     application.state.labels_dir = Path(labels_dir)
     application.state.imagery_providers = (
-        {"bdc-s2": BDCSentinelProvider()}
-        if imagery_providers is None
-        else imagery_providers
+        {"bdc-s2": BDCSentinelProvider()} if imagery_providers is None else imagery_providers
     )
     application.include_router(runs_api.router, prefix="/api")
     application.include_router(annotations.router, prefix="/api")

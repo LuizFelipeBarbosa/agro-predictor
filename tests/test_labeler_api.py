@@ -71,9 +71,7 @@ def _xyz(longitude, latitude, zoom):
     scale = 2**zoom
     x_coord = int((longitude + 180.0) / 360.0 * scale)
     latitude_radians = math.radians(latitude)
-    y_coord = int(
-        (1.0 - math.asinh(math.tan(latitude_radians)) / math.pi) / 2.0 * scale
-    )
+    y_coord = int((1.0 - math.asinh(math.tan(latitude_radians)) / math.pi) / 2.0 * scale)
     return zoom, x_coord, y_coord
 
 
@@ -245,13 +243,9 @@ def test_claim_endpoint_conflicts_and_renews_own_lease(api_context, monkeypatch)
     _build(client, count=1)
     candidate = _next(client, "alice")
 
-    conflict = client.post(
-        f"/api/candidates/{candidate['id']}/claim", params={"reviewer": "bob"}
-    )
+    conflict = client.post(f"/api/candidates/{candidate['id']}/claim", params={"reviewer": "bob"})
     clock[0] += timedelta(minutes=1)
-    renewed = client.post(
-        f"/api/candidates/{candidate['id']}/claim", params={"reviewer": "alice"}
-    )
+    renewed = client.post(f"/api/candidates/{candidate['id']}/claim", params={"reviewer": "alice"})
 
     assert conflict.status_code == 409
     assert renewed.status_code == 200
@@ -291,9 +285,10 @@ def test_confirm_and_correct_annotations_snapshot_model_state(api_context):
     with application.state.session_factory() as session:
         first_row = session.get(Annotation, confirmed["id"])
         assert first_row.model_label_at_review == confirmed_candidate["predicted_label"]
-        assert json.loads(first_row.model_probabilities_at_review) == confirmed_candidate[
-            "probabilities"
-        ]
+        assert (
+            json.loads(first_row.model_probabilities_at_review)
+            == confirmed_candidate["probabilities"]
+        )
 
 
 def test_annotation_validation_and_wrong_reviewer(api_context, monkeypatch):
@@ -302,21 +297,27 @@ def test_annotation_validation_and_wrong_reviewer(api_context, monkeypatch):
     candidate = _next(client, "alice")
     endpoint = f"/api/candidates/{candidate['id']}/annotations"
 
-    assert client.post(
-        endpoint, json={"reviewer": "alice", "decision": "correct"}
-    ).status_code == 422
-    assert client.post(
-        endpoint,
-        json={
-            "reviewer": "alice",
-            "decision": "confirm",
-            "selected_label": "Forest",
-        },
-    ).status_code == 422
-    assert client.post(
-        endpoint,
-        json={"reviewer": "alice", "decision": "correct", "selected_label": "unknown"},
-    ).status_code == 422
+    assert (
+        client.post(endpoint, json={"reviewer": "alice", "decision": "correct"}).status_code == 422
+    )
+    assert (
+        client.post(
+            endpoint,
+            json={
+                "reviewer": "alice",
+                "decision": "confirm",
+                "selected_label": "Forest",
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            endpoint,
+            json={"reviewer": "alice", "decision": "correct", "selected_label": "unknown"},
+        ).status_code
+        == 422
+    )
 
     catalog = class_catalog.load_catalog()
     non_selectable = replace(catalog[0], human_selectable=False)
@@ -329,9 +330,7 @@ def test_annotation_validation_and_wrong_reviewer(api_context, monkeypatch):
             "selected_label": non_selectable.name,
         },
     )
-    wrong_reviewer = client.post(
-        endpoint, json={"reviewer": "bob", "decision": "confirm"}
-    )
+    wrong_reviewer = client.post(endpoint, json={"reviewer": "bob", "decision": "confirm"})
 
     assert non_selectable_response.status_code == 422
     assert "Forest" in non_selectable_response.json()["detail"]
@@ -353,12 +352,8 @@ def test_revision_and_undo_preserve_audit_history(api_context, monkeypatch):
     )
 
     clock[0] += timedelta(minutes=1)
-    undo = client.post(
-        f"/api/annotations/{first['id']}/undo", json={"reviewer": "alice"}
-    )
-    duplicate_undo = client.post(
-        f"/api/annotations/{first['id']}/undo", json={"reviewer": "alice"}
-    )
+    undo = client.post(f"/api/annotations/{first['id']}/undo", json={"reviewer": "alice"})
+    duplicate_undo = client.post(f"/api/annotations/{first['id']}/undo", json={"reviewer": "alice"})
     second = _annotate(
         client,
         candidate["id"],
@@ -386,9 +381,9 @@ def test_revision_and_undo_preserve_audit_history(api_context, monkeypatch):
         assert rows[0].superseded_at is not None
         assert rows[1].superseded_at is None
         assert session.get(Candidate, candidate["id"]).status == "reviewed"
-    assert client.post(
-        "/api/annotations/999999/undo", json={"reviewer": "alice"}
-    ).status_code == 404
+    assert (
+        client.post("/api/annotations/999999/undo", json={"reviewer": "alice"}).status_code == 404
+    )
 
 
 @pytest.mark.parametrize(
@@ -413,9 +408,10 @@ def test_other_annotation_decisions_persist_status(api_context, decision, expect
     expected_decisions = {} if decision == "skip" else {decision: 1}
     assert progress["decision_counts"] == expected_decisions
     with application.state.session_factory() as session:
-        assert session.scalar(
-            select(func.count(Annotation.id)).where(Annotation.decision == decision)
-        ) == 1
+        assert (
+            session.scalar(select(func.count(Annotation.id)).where(Annotation.decision == decision))
+            == 1
+        )
 
 
 def test_class_and_confidence_tiles_and_outside_coverage(api_context):
@@ -423,9 +419,7 @@ def test_class_and_confidence_tiles_and_outside_coverage(api_context):
     longitude, latitude, _ = _fixture_point(run_dir)
     zoom, x_coord, y_coord = _xyz(longitude, latitude, 12)
 
-    class_response = client.get(
-        f"/api/runs/test-run/tiles/class/{zoom}/{x_coord}/{y_coord}.png"
-    )
+    class_response = client.get(f"/api/runs/test-run/tiles/class/{zoom}/{x_coord}/{y_coord}.png")
     confidence_response = client.get(
         f"/api/runs/test-run/tiles/confidence/{zoom}/{x_coord}/{y_coord}.png"
     )
@@ -455,9 +449,7 @@ def test_point_probe_matches_independent_rasterio_read(api_context):
         values = source.read()[:, row, col].astype(float)
     expected_probabilities = values / values.sum()
 
-    response = client.get(
-        "/api/runs/test-run/point", params={"lon": longitude, "lat": latitude}
-    )
+    response = client.get("/api/runs/test-run/point", params={"lon": longitude, "lat": latitude})
 
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -466,9 +458,7 @@ def test_point_probe_matches_independent_rasterio_read(api_context):
     assert list(payload["probabilities"].values()) == pytest.approx(expected_probabilities)
     assert payload["confidence"] == pytest.approx(expected_probabilities.max())
     assert response.headers["cache-control"] == "public, max-age=3600"
-    assert client.get(
-        "/api/runs/test-run/point", params={"lon": 0, "lat": 80}
-    ).status_code == 404
+    assert client.get("/api/runs/test-run/point", params={"lon": 0, "lat": 80}).status_code == 404
 
 
 def test_serve_refuses_non_local_hosts(tmp_path):
@@ -528,9 +518,7 @@ def test_class_tile_without_filter_still_renders(api_context):
     longitude, latitude, _ = _fixture_point(run_dir)
     zoom, x_coord, y_coord = _xyz(longitude, latitude, 12)
 
-    response = client.get(
-        f"/api/runs/test-run/tiles/class/{zoom}/{x_coord}/{y_coord}.png"
-    )
+    response = client.get(f"/api/runs/test-run/tiles/class/{zoom}/{x_coord}/{y_coord}.png")
 
     assert response.status_code == 200
     Image.open(io.BytesIO(response.content)).verify()

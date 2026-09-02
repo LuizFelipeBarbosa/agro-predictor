@@ -244,8 +244,18 @@ def test_merge_review_frames_combines_sorts_and_preserves_missing_points():
     )
     probabilities = pd.DataFrame(
         [
-            {"longitude": -54.0000004, "latitude": -20.0000004, "Pasture": 0.87654, "Cerrado": 0.12346},
-            {"longitude": -53.0000004, "latitude": -21.0000004, "Pasture": 0.65432, "Cerrado": 0.34568},
+            {
+                "longitude": -54.0000004,
+                "latitude": -20.0000004,
+                "Pasture": 0.87654,
+                "Cerrado": 0.12346,
+            },
+            {
+                "longitude": -53.0000004,
+                "latitude": -21.0000004,
+                "Pasture": 0.65432,
+                "Cerrado": 0.34568,
+            },
         ]
     )
 
@@ -466,9 +476,7 @@ def test_spatial_split_uses_safe_whole_cell_remedy_when_available(capsys):
     assert "Fixable" in set(train["label"])
     assert "Fixable" in set(holdout["label"])
     train_cells = set(np.floor(train.loc[train["label"] == "Fixable", "longitude"] / 0.5))
-    holdout_cells = set(
-        np.floor(holdout.loc[holdout["label"] == "Fixable", "longitude"] / 0.5)
-    )
+    holdout_cells = set(np.floor(holdout.loc[holdout["label"] == "Fixable", "longitude"] / 0.5))
     assert train_cells.isdisjoint(holdout_cells)
     assert "spatial independence not achieved for Fixable" not in capsys.readouterr().out
 

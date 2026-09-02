@@ -29,9 +29,7 @@ def test_backfill_ufs_all_expands_to_all_27_codes(monkeypatch):
         lambda processed_months, **kwargs: calls.append((processed_months, kwargs)),
     )
 
-    result = cli.handle(
-        _parse("backfill", "--from", "2020-01", "--to", "2020-01", "--ufs", "all")
-    )
+    result = cli.handle(_parse("backfill", "--from", "2020-01", "--to", "2020-01", "--ufs", "all"))
 
     assert result == 0
     assert len(config.ALL_UFS) == 27
@@ -40,9 +38,7 @@ def test_backfill_ufs_all_expands_to_all_27_codes(monkeypatch):
 
 @pytest.mark.parametrize("bad_month", ["2020-13", "2020/01"])
 def test_bad_month_format_returns_clean_error(bad_month, capsys):
-    result = cli.handle(
-        _parse("backfill", "--from", bad_month, "--to", "2020-02")
-    )
+    result = cli.handle(_parse("backfill", "--from", bad_month, "--to", "2020-02"))
 
     output = capsys.readouterr().out
     assert result == 1
@@ -51,9 +47,7 @@ def test_bad_month_format_returns_clean_error(bad_month, capsys):
 
 
 def test_from_after_to_returns_clean_error(capsys):
-    result = cli.handle(
-        _parse("backfill", "--from", "2020-03", "--to", "2020-02")
-    )
+    result = cli.handle(_parse("backfill", "--from", "2020-03", "--to", "2020-02"))
 
     output = capsys.readouterr().out
     assert result == 1
@@ -184,9 +178,7 @@ def test_video_dispatch_uses_default_full_range(monkeypatch, tmp_path):
 
 
 def test_status_empty_range_prints_placeholder_table(capsys):
-    result = cli.handle(
-        _parse("status", "--from", "2000-02", "--to", "2000-04")
-    )
+    result = cli.handle(_parse("status", "--from", "2000-02", "--to", "2000-04"))
 
     output = capsys.readouterr().out
     assert result == 0
@@ -232,9 +224,7 @@ def test_verify_resets_failed_composite_and_render_stages(monkeypatch, tmp_path)
         lambda _path, _grid: False,
     )
 
-    result = cli.handle(
-        _parse("verify", "--from", "2020-01", "--to", "2020-01")
-    )
+    result = cli.handle(_parse("verify", "--from", "2020-01", "--to", "2020-01"))
 
     assert result == 0
     saved = manifest.load_manifest("2020-01", Grid.grid_id)
@@ -254,9 +244,7 @@ def test_status_reads_recorded_manifest_values(capsys):
     }
     manifest.save_manifest(month_manifest)
 
-    result = cli.handle(
-        _parse("status", "--from", "2020-01", "--to", "2020-01")
-    )
+    result = cli.handle(_parse("status", "--from", "2020-01", "--to", "2020-01"))
 
     output = capsys.readouterr().out
     assert result == 0

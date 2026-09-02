@@ -31,9 +31,7 @@ def test_holdout_conflicts_counts_distinct_exact_keys():
             [-54.4, -20.4, "2023-09-14", "2024-08-31", "Forest"],
         ]
     )
-    holdout = _frame(
-        [[-54.4, -20.4, "2023-09-14", "2024-08-31", "Cerrado"]]
-    )
+    holdout = _frame([[-54.4, -20.4, "2023-09-14", "2024-08-31", "Cerrado"]])
 
     assert holdout_conflicts(train, holdout) == {
         "exact_keys": 1,
@@ -65,12 +63,8 @@ def test_holdout_conflicts_counts_shared_cell_points_without_exact_overlap():
 
 
 def test_holdout_conflicts_returns_zeros_for_disjoint_frames():
-    train = _frame(
-        [[-54.4, -20.4, "2023-09-14", "2024-08-31", "Pasture"]]
-    )
-    holdout = _frame(
-        [[-50.4, -24.4, "2023-09-14", "2024-08-31", "Forest"]]
-    )
+    train = _frame([[-54.4, -20.4, "2023-09-14", "2024-08-31", "Pasture"]])
+    holdout = _frame([[-50.4, -24.4, "2023-09-14", "2024-08-31", "Forest"]])
 
     assert holdout_conflicts(train, holdout) == {
         "exact_keys": 0,
@@ -81,9 +75,7 @@ def test_holdout_conflicts_returns_zeros_for_disjoint_frames():
 
 @pytest.mark.parametrize("empty_side", ["train", "holdout", "both"])
 def test_holdout_conflicts_handles_empty_frames(empty_side):
-    populated = _frame(
-        [[-54.4, -20.4, "2023-09-14", "2024-08-31", "Pasture"]]
-    )
+    populated = _frame([[-54.4, -20.4, "2023-09-14", "2024-08-31", "Pasture"]])
     train = pd.DataFrame() if empty_side in {"train", "both"} else populated
     holdout = pd.DataFrame() if empty_side in {"holdout", "both"} else populated
 
@@ -105,9 +97,7 @@ def test_check_holdout_conflicts_rejects_exact_overlap(tmp_path):
         check_holdout_conflicts(train_csv, holdout_csv)
 
 
-def test_check_holdout_conflicts_warns_for_shared_cell_only(
-    tmp_path, capsys
-):
+def test_check_holdout_conflicts_warns_for_shared_cell_only(tmp_path, capsys):
     train_csv = tmp_path / "train.csv"
     holdout_csv = tmp_path / "holdout.csv"
     _frame(
@@ -116,9 +106,9 @@ def test_check_holdout_conflicts_warns_for_shared_cell_only(
             [-54.35, -20.35, "2023-09-14", "2024-08-31", "Forest"],
         ]
     ).to_csv(train_csv, index=False)
-    _frame(
-        [[-54.45, -20.45, "2023-09-14", "2024-08-31", "Cerrado"]]
-    ).to_csv(holdout_csv, index=False)
+    _frame([[-54.45, -20.45, "2023-09-14", "2024-08-31", "Cerrado"]]).to_csv(
+        holdout_csv, index=False
+    )
 
     conflicts = check_holdout_conflicts(train_csv, holdout_csv)
 
@@ -138,12 +128,8 @@ def test_check_holdout_conflicts_warns_for_shared_cell_only(
 def test_check_holdout_conflicts_returns_zeros_without_warning(tmp_path, capsys):
     train_csv = tmp_path / "train.csv"
     holdout_csv = tmp_path / "holdout.csv"
-    _frame(
-        [[-54.4, -20.4, "2023-09-14", "2024-08-31", "Pasture"]]
-    ).to_csv(train_csv, index=False)
-    _frame(
-        [[-50.4, -24.4, "2023-09-14", "2024-08-31", "Forest"]]
-    ).to_csv(holdout_csv, index=False)
+    _frame([[-54.4, -20.4, "2023-09-14", "2024-08-31", "Pasture"]]).to_csv(train_csv, index=False)
+    _frame([[-50.4, -24.4, "2023-09-14", "2024-08-31", "Forest"]]).to_csv(holdout_csv, index=False)
 
     conflicts = check_holdout_conflicts(train_csv, holdout_csv)
 
@@ -161,10 +147,7 @@ def test_holdout_conflicts_are_ready_for_accuracy_and_summary_artifacts():
     summary = holdout_conflicts_summary(conflicts)
 
     assert payload["holdout_conflicts"] == conflicts
-    assert summary == (
-        "Holdout conflicts: exact_keys=0, shared_cells=2, "
-        "shared_cell_points=7\n"
-    )
+    assert summary == ("Holdout conflicts: exact_keys=0, shared_cells=2, shared_cell_points=7\n")
 
 
 def test_importing_labels_holdout_helper_does_not_import_pysits():
@@ -202,9 +185,7 @@ def test_merge_training_points_human_precedence_window_dedupe_and_stats():
         ]
     )
 
-    merged, stats = merge_training_points(
-        base, human, "2023-09-14", "2024-08-31"
-    )
+    merged, stats = merge_training_points(base, human, "2023-09-14", "2024-08-31")
 
     assert tuple(merged.columns) == LABELS_SCHEMA
     assert merged["label"].tolist() == ["Soybean", "Forest", "Water"]
@@ -219,12 +200,8 @@ def test_merge_training_points_human_precedence_window_dedupe_and_stats():
 
 
 def test_merge_training_points_reports_all_invalid_human_fields():
-    base = _frame(
-        [[-54.5, -20.5, "2023-09-14", "2024-08-31", "Pasture"]]
-    )
-    human = _frame(
-        [[-80.0, -20.5, "2023-09-14", "2024-08-31", "bad label"]]
-    )
+    base = _frame([[-54.5, -20.5, "2023-09-14", "2024-08-31", "Pasture"]])
+    human = _frame([[-80.0, -20.5, "2023-09-14", "2024-08-31", "bad label"]])
 
     with pytest.raises(ValueError) as raised:
         merge_training_points(base, human, "2023-09-14", "2024-08-31")
@@ -254,9 +231,7 @@ def test_write_training_manifest_records_hashes_counts_and_full_classes(tmp_path
             [-53.5, -21.5, "2023-09-14", "2024-08-31", "Forest"],
         ]
     ).to_csv(base_csv, index=False)
-    _frame(
-        [[-54.5, -20.5, "2023-09-14", "2024-08-31", "Cerrado"]]
-    ).to_csv(human_csv, index=False)
+    _frame([[-54.5, -20.5, "2023-09-14", "2024-08-31", "Cerrado"]]).to_csv(human_csv, index=False)
     _frame(
         [
             [-54.5, -20.5, "2023-09-14", "2024-08-31", "Cerrado"],
@@ -289,9 +264,7 @@ def test_write_training_manifest_records_hashes_counts_and_full_classes(tmp_path
         "sha256": hashlib.sha256(base_csv.read_bytes()).hexdigest(),
         "rows": 2,
     }
-    assert payload["human_csv"]["sha256"] == hashlib.sha256(
-        human_csv.read_bytes()
-    ).hexdigest()
+    assert payload["human_csv"]["sha256"] == hashlib.sha256(human_csv.read_bytes()).hexdigest()
     assert payload["merged"]["per_class"] == {"Cerrado": 1, "Forest": 1}
     assert payload["generated_on"] == date.today().isoformat()  # noqa: DTZ011
 

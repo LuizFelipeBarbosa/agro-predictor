@@ -118,11 +118,10 @@ def sample_state(
 
     old, new = (rasterio.open(MAPBIOMAS_URL.format(year=year)) for year in years)
     try:
+
         def _run_window(lon: float, lat: float, window_index: int) -> None:
             window_points = {label: [] for label in class_map.values()}
-            for label, point in _stable_blocks_in_window(
-                new, old, lon, lat, window_px, class_map
-            ):
+            for label, point in _stable_blocks_in_window(new, old, lon, lat, window_px, class_map):
                 window_points[label].append(point)
             for label, points in window_points.items():
                 _accept_window_points(
@@ -173,23 +172,16 @@ def sample_state(
     )
     rows = []
     for label, points in primary.items():
-        primary_inside = [
-            point for point in points if state_shape.contains(Point(point[:2]))
-        ]
+        primary_inside = [point for point in points if state_shape.contains(Point(point[:2]))]
         overflow_inside = [
             point for point in overflow[label] if state_shape.contains(Point(point[:2]))
         ]
-        selection_pool, used_overflow = _selection_pool(
-            primary_inside, overflow_inside, per_class
-        )
+        selection_pool, used_overflow = _selection_pool(primary_inside, overflow_inside, per_class)
         deduped_pool = _dedupe_points(selection_pool)
         duplicate_count = len(selection_pool) - len(deduped_pool)
         selection_pool = deduped_pool
         if duplicate_count:
-            print(
-                f"{label}: dropped {duplicate_count} duplicate point(s) "
-                "from overlapping windows"
-            )
+            print(f"{label}: dropped {duplicate_count} duplicate point(s) from overlapping windows")
         if used_overflow:
             contributing_windows = {point[2] for point in selection_pool}
             print(
@@ -254,8 +246,7 @@ def _accept_window_points(
         primary_windows[label].add(window_index)
 
     overflow_points.extend(
-        (*point, window_index)
-        for point in points[primary_count : primary_count + overflow_count]
+        (*point, window_index) for point in points[primary_count : primary_count + overflow_count]
     )
 
 
@@ -269,10 +260,7 @@ def _selection_pool(
         return list(primary), []
 
     ordered_overflow = [
-        point
-        for _, point in sorted(
-            enumerate(overflow), key=lambda item: (item[1][2], item[0])
-        )
+        point for _, point in sorted(enumerate(overflow), key=lambda item: (item[1][2], item[0]))
     ]
     used_overflow = ordered_overflow[: per_class - len(primary)]
     return [*primary, *used_overflow], used_overflow
@@ -334,14 +322,11 @@ def _stable_blocks_in_window(
     blocks_new = a_new[:side, :side].reshape(side // BLOCK, BLOCK, side // BLOCK, BLOCK)
     blocks_old = a_old[:side, :side].reshape(side // BLOCK, BLOCK, side // BLOCK, BLOCK)
     first = blocks_new[:, :1, :, :1]
-    uniform = (
-        (blocks_new == first).all(axis=(1, 3))
-        & (blocks_old == first).all(axis=(1, 3))
-    )
+    uniform = (blocks_new == first).all(axis=(1, 3)) & (blocks_old == first).all(axis=(1, 3))
     classes = blocks_new[:, 0, :, 0]
 
     for class_id, label in class_map.items():
-        for br, bc in zip(*np.nonzero(uniform & (classes == class_id))):
+        for br, bc in zip(*np.nonzero(uniform & (classes == class_id)), strict=True):
             center_row = row + br * BLOCK + BLOCK // 2
             center_col = col + bc * BLOCK + BLOCK // 2
             x, y = new_src.xy(center_row, center_col)

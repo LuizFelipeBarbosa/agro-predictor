@@ -33,6 +33,7 @@ def sample_state_harness(monkeypatch):
 
     monkeypatch.setattr(mapbiomas, "fetch_state_boundary", lambda uf: "boundary.json")
     monkeypatch.setattr(mapbiomas.gpd, "read_file", lambda path: boundary)
+
     def fake_raster_open(url):
         opened_urls.append(url)
         return next(raster_sources)
@@ -93,27 +94,18 @@ def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
 
     assert frame.empty
     assert len(scanned) == 5
-    assert all(
-        10.0 <= lon <= 11.0 and -5.0 <= lat <= -4.0 for lon, lat in scanned[:2]
-    )
-    assert all(
-        20.0 <= lon <= 21.0 and -10.0 <= lat <= -9.0 for lon, lat in scanned[2:]
-    )
+    assert all(10.0 <= lon <= 11.0 and -5.0 <= lat <= -4.0 for lon, lat in scanned[:2])
+    assert all(20.0 <= lon <= 21.0 and -10.0 <= lat <= -9.0 for lon, lat in scanned[2:])
     assert len(scanned[2:]) == extra_region[-1]
     assert window_indices[:2] == [0, 1]
     assert window_indices[2:] == [2, 3, 4]
     assert set(window_indices[:2]).isdisjoint(window_indices[2:])
-    assert (
-        "extra region (20.00, -10.00, 21.00, -9.00): 3 window(s)"
-        in capsys.readouterr().out
-    )
+    assert "extra region (20.00, -10.00, 21.00, -9.00): 3 window(s)" in capsys.readouterr().out
     old_source.close.assert_called_once_with()
     new_source.close.assert_called_once_with()
 
 
-def test_sample_state_without_extra_regions_scans_only_main_windows(
-    capsys, sample_state_harness
-):
+def test_sample_state_without_extra_regions_scans_only_main_windows(capsys, sample_state_harness):
     scanned, window_indices, _, _, _ = sample_state_harness
 
     frame = sample_state(
@@ -155,9 +147,7 @@ def test_sample_state_opens_requested_stability_years(
     expected_years,
 ):
     _, _, opened_urls, _, _ = sample_state_harness
-    year_kwargs = (
-        {} if stability_years is None else {"stability_years": stability_years}
-    )
+    year_kwargs = {} if stability_years is None else {"stability_years": stability_years}
 
     frame = sample_state(
         "MS",
@@ -168,9 +158,7 @@ def test_sample_state_opens_requested_stability_years(
     )
 
     assert frame.empty
-    assert opened_urls == [
-        mapbiomas.MAPBIOMAS_URL.format(year=year) for year in expected_years
-    ]
+    assert opened_urls == [mapbiomas.MAPBIOMAS_URL.format(year=year) for year in expected_years]
 
 
 def test_rr_class_map_overrides_grassland_only():
@@ -178,9 +166,7 @@ def test_rr_class_map_overrides_grassland_only():
 
     assert rr_class_map[12] == "Cerrado"
     assert all(
-        rr_class_map[class_id] == label
-        for class_id, label in CLASS_MAP.items()
-        if class_id != 12
+        rr_class_map[class_id] == label for class_id, label in CLASS_MAP.items() if class_id != 12
     )
 
 
@@ -347,9 +333,7 @@ def test_class_ids_with_same_label_share_pools_and_caps():
     primary_windows = {class_12_label: set()}
 
     window_points = {class_12_label: []}
-    window_points[class_12_label].extend(
-        [(12.0, 0.0), (12.1, 0.0), (12.2, 0.0)]
-    )
+    window_points[class_12_label].extend([(12.0, 0.0), (12.1, 0.0), (12.2, 0.0)])
     window_points[class_15_label].extend([(15.0, 0.0), (15.1, 0.0)])
     _accept_window_points(
         primary,
@@ -427,9 +411,7 @@ def test_drop_reason_keeps_exact_minimums():
 
 
 def test_dedupe_points_runs_before_viability_check():
-    unique_points = [
-        (float(index), -20.0, index % 3) for index in range(79)
-    ]
+    unique_points = [(float(index), -20.0, index % 3) for index in range(79)]
     pool = [
         *unique_points,
         (0.0, -20.0, 7),

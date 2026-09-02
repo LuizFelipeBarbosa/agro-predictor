@@ -70,9 +70,12 @@ def test_catalog_groups_and_selection_metadata():
         "Wetland",
     }
     assert {name for name, group in groups.items() if group == "water"} == {"Water"}
-    assert {
-        entry.name for entry in catalog if entry.requires_temporal_evidence
-    } == {"Soy_Corn", "Soy_Cotton", "Soy_Fallow", "Soy_Millet"}
+    assert {entry.name for entry in catalog if entry.requires_temporal_evidence} == {
+        "Soy_Corn",
+        "Soy_Cotton",
+        "Soy_Fallow",
+        "Soy_Millet",
+    }
     assert all(entry.human_selectable for entry in catalog)
     assert class_catalog.catalog_entry("Bare").aliases == ("Bare_Sand",)
     assert all(entry.aliases == () for entry in catalog if entry.name != "Bare")

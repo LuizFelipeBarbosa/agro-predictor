@@ -67,9 +67,7 @@ def load_catalog() -> tuple[CatalogEntry, ...]:
 
         color = raw_entry.get("color")
         if isinstance(color, str) and color.strip() and not _COLOR_PATTERN.fullmatch(color):
-            problems.append(
-                f"{location}: color {color!r} must match ^#[0-9a-f]{{6}}$"
-            )
+            problems.append(f"{location}: color {color!r} must match ^#[0-9a-f]{{6}}$")
 
         aliases = raw_entry.get("aliases")
         if not isinstance(aliases, list):
@@ -78,9 +76,7 @@ def load_catalog() -> tuple[CatalogEntry, ...]:
         else:
             for alias_index, alias in enumerate(aliases, start=1):
                 if not isinstance(alias, str) or not alias.strip():
-                    problems.append(
-                        f"{location}: alias {alias_index} must be a non-empty string"
-                    )
+                    problems.append(f"{location}: alias {alias_index} must be a non-empty string")
 
         for field in ("requires_temporal_evidence", "human_selectable"):
             if not isinstance(raw_entry.get(field), bool):

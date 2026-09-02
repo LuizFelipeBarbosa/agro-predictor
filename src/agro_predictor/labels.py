@@ -46,8 +46,7 @@ def spatial_train_holdout_split(
 
     cells = sorted(cell_rows)
     shuffled_cells = [
-        cells[position]
-        for position in np.random.default_rng(seed).permutation(len(cells))
+        cells[position] for position in np.random.default_rng(seed).permutation(len(cells))
     ]
     holdout_cells: set[tuple[int, int]] = set()
     holdout_count = 0
@@ -63,10 +62,7 @@ def spatial_train_holdout_split(
     eligible_labels = sorted(label for label, count in label_counts.items() if count >= 5)
     label_positions = {label: labels == label for label in eligible_labels}
     label_cells = {
-        label: {
-            row_cells[position]
-            for position in np.flatnonzero(label_positions[label])
-        }
+        label: {row_cells[position] for position in np.flatnonzero(label_positions[label])}
         for label in eligible_labels
     }
     point_assignments = np.full(len(df), -1, dtype=np.int8)
@@ -118,9 +114,7 @@ def spatial_train_holdout_split(
             else:
                 trial_holdout_cells.remove(cell)
             trial_mask = current_holdout_mask(trial_holdout_cells)
-            if not (
-                trial_mask[positions].any() and (~trial_mask[positions]).any()
-            ):
+            if not (trial_mask[positions].any() and (~trial_mask[positions]).any()):
                 continue
 
             safe = True
@@ -128,12 +122,12 @@ def spatial_train_holdout_split(
                 if other_label == label:
                     continue
                 other_positions = label_positions[other_label]
-                other_was_split = holdout_mask[other_positions].any() and (
-                    ~holdout_mask[other_positions]
-                ).any()
-                other_stays_split = trial_mask[other_positions].any() and (
-                    ~trial_mask[other_positions]
-                ).any()
+                other_was_split = (
+                    holdout_mask[other_positions].any() and (~holdout_mask[other_positions]).any()
+                )
+                other_stays_split = (
+                    trial_mask[other_positions].any() and (~trial_mask[other_positions]).any()
+                )
                 if other_was_split and not other_stays_split:
                     safe = False
                     break
@@ -173,28 +167,21 @@ def spatial_train_holdout_split(
         if train_share < min_train_share:
             reason = f"train share {train_share:.2f} < {min_train_share:.2f}"
         elif (
-            len(label_cells[label]) <= concentrated_cells
-            and train_share < concentrated_train_share
+            len(label_cells[label]) <= concentrated_cells and train_share < concentrated_train_share
         ):
-            reason = (
-                f"train share {train_share:.2f} < {concentrated_train_share:.2f}"
-            )
+            reason = f"train share {train_share:.2f} < {concentrated_train_share:.2f}"
 
         holdout_cell_counts: dict[tuple[int, int], int] = {}
         for position in holdout_positions:
             cell = row_cells[position]
             holdout_cell_counts[cell] = holdout_cell_counts.get(cell, 0) + 1
         if reason is None and len(holdout_cell_counts) < min_holdout_cells:
-            reason = (
-                f"holdout spans {len(holdout_cell_counts)} cell(s) "
-                f"(<{min_holdout_cells})"
-            )
+            reason = f"holdout spans {len(holdout_cell_counts)} cell(s) (<{min_holdout_cells})"
         if reason is None:
             largest_cell_share = max(holdout_cell_counts.values()) / holdout_count
             if largest_cell_share > max_cell_share:
                 reason = (
-                    f"one cell holds {largest_cell_share:.2f} of holdout "
-                    f"(>{max_cell_share:.2f})"
+                    f"one cell holds {largest_cell_share:.2f} of holdout (>{max_cell_share:.2f})"
                 )
 
         if reason is not None:
@@ -298,9 +285,7 @@ def validate_labels(df: pd.DataFrame) -> list[str]:
         if label_text == "NoClass":
             errors.append(f"CSV line {row_number}: label must not be the reserved value NoClass")
         if not _LABEL_PATTERN.fullmatch(label_text):
-            errors.append(
-                f"CSV line {row_number}: label must match ^[A-Za-z][A-Za-z0-9_]*$"
-            )
+            errors.append(f"CSV line {row_number}: label must match ^[A-Za-z][A-Za-z0-9_]*$")
 
         canonical_label = canonical_classes.get(label_text.casefold())
         if canonical_label is not None and label_text != canonical_label:
@@ -327,9 +312,7 @@ def _validate_coordinate(
         return
 
     if not minimum <= coordinate <= maximum:
-        errors.append(
-            f"CSV line {row_number}: {name} must be between {minimum} and {maximum}"
-        )
+        errors.append(f"CSV line {row_number}: {name} must be between {minimum} and {maximum}")
 
 
 def add_label(
@@ -435,17 +418,15 @@ def canonical_frame(df: pd.DataFrame) -> pd.DataFrame:
     """Return the deterministic, provenance-free frame consumed by extraction."""
     canonical = df.loc[:, LABELS_SCHEMA].copy()
     for column in ("start_date", "end_date"):
-        canonical[column] = pd.to_datetime(
-            canonical[column], errors="raise"
-        ).dt.strftime("%Y-%m-%d")
-    return canonical.sort_values(
-        ["longitude", "latitude", "start_date", "label"]
-    ).reset_index(drop=True)
+        canonical[column] = pd.to_datetime(canonical[column], errors="raise").dt.strftime(
+            "%Y-%m-%d"
+        )
+    return canonical.sort_values(["longitude", "latitude", "start_date", "label"]).reset_index(
+        drop=True
+    )
 
 
-def filter_labels_to_window(
-    df: pd.DataFrame, start_date: str, end_date: str
-) -> pd.DataFrame:
+def filter_labels_to_window(df: pd.DataFrame, start_date: str, end_date: str) -> pd.DataFrame:
     """Return labels whose periods overlap the given window."""
     overlaps = (df["end_date"] >= start_date) & (df["start_date"] <= end_date)
     return df.loc[overlaps].reset_index(drop=True).copy()
@@ -480,9 +461,7 @@ def holdout_conflicts(
     }
 
 
-def check_holdout_conflicts(
-    train_csv: Path, holdout_csv: Path, cell_deg: float = 0.5
-) -> dict:
+def check_holdout_conflicts(train_csv: Path, holdout_csv: Path, cell_deg: float = 0.5) -> dict:
     """Read train/holdout CSVs, guard against leakage, and return conflict counts."""
     train_csv = Path(train_csv)
     holdout_csv = Path(holdout_csv)
@@ -537,14 +516,10 @@ def merge_training_points(
             ~human_keys.duplicated(keep="last"), LABELS_SCHEMA
         ].copy()
 
-    deduped_human_keys = {
-        _dedupe_key(row) for _, row in deduped_human.iterrows()
-    }
+    deduped_human_keys = {_dedupe_key(row) for _, row in deduped_human.iterrows()}
     base_keys = base.apply(_dedupe_key, axis=1)
     kept_base = base.loc[~base_keys.isin(deduped_human_keys), LABELS_SCHEMA]
-    merged = canonical_frame(
-        pd.concat([kept_base, deduped_human], ignore_index=True)
-    )
+    merged = canonical_frame(pd.concat([kept_base, deduped_human], ignore_index=True))
 
     human_counts = deduped_human["label"].value_counts().sort_index()
     stats = {
@@ -553,9 +528,7 @@ def merge_training_points(
         "human_rows_in_window": human_rows_in_window,
         "human_overrides": len(set(base_keys) & deduped_human_keys),
         "merged_rows": len(merged),
-        "per_class": {
-            str(label): int(count) for label, count in human_counts.items()
-        },
+        "per_class": {str(label): int(count) for label, count in human_counts.items()},
     }
     return merged, stats
 
@@ -595,9 +568,7 @@ def write_training_manifest(
         "merged": {
             "path": str(merged_csv),
             "rows": len(merged),
-            "per_class": {
-                str(label): int(count) for label, count in merged_counts.items()
-            },
+            "per_class": {str(label): int(count) for label, count in merged_counts.items()},
         },
         "human_rows_in_window": int(merge_stats["human_rows_in_window"]),
         "human_overrides": int(merge_stats["human_overrides"]),
@@ -679,6 +650,8 @@ def merge_review_frames(
         "match",
         *probability_columns,
     ]
-    return review.loc[:, output_columns].sort_values(
-        ["match", "longitude", "latitude"]
-    ).reset_index(drop=True)
+    return (
+        review.loc[:, output_columns]
+        .sort_values(["match", "longitude", "latitude"])
+        .reset_index(drop=True)
+    )

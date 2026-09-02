@@ -118,9 +118,7 @@ def class_tile(
         colormap.update(
             {
                 entry.code: (
-                    _hex_rgba(entry.color)
-                    if entry.name in visible_names
-                    else (0, 0, 0, 0)
+                    _hex_rgba(entry.color) if entry.name in visible_names else (0, 0, 0, 0)
                 )
                 for entry in manifest.legend
             }
@@ -207,8 +205,7 @@ def point_probe(
         predicted_label=predicted_label,
         class_code=class_code,
         probabilities={
-            entry.name: float(normalized[index])
-            for index, entry in enumerate(manifest.legend)
+            entry.name: float(normalized[index]) for index, entry in enumerate(manifest.legend)
         },
         confidence=float(normalized.max()),
     )

@@ -282,11 +282,7 @@ def handle(args: argparse.Namespace) -> int:
                 "uf": {"uf"},
                 "all": {"national", "uf"},
             }[args.target]
-            annotations = {
-                value.strip()
-                for value in args.annotations.split(",")
-                if value.strip()
-            }
+            annotations = {value.strip() for value in args.annotations.split(",") if value.strip()}
             render.render_range(
                 requested_months,
                 targets=targets,

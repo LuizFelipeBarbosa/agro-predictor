@@ -158,9 +158,7 @@ def test_bdc_tile_uses_fetched_item_assets_and_item_cache(monkeypatch, tmp_path)
         "id": "S2-item",
         "geometry": {
             "type": "Polygon",
-            "coordinates": [
-                [[-48, -16], [-47, -16], [-47, -15], [-48, -15], [-48, -16]]
-            ],
+            "coordinates": [[[-48, -16], [-47, -16], [-47, -15], [-48, -15], [-48, -16]]],
         },
         "bbox": [-48, -16, -47, -15],
         "properties": {"datetime": "2026-01-05T00:00:00Z"},

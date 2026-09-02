@@ -109,8 +109,7 @@ class RunConfig:
         unknown = sorted(set(self.bands) - set(KNOWN_BANDS))
         if unknown:
             raise ValueError(
-                f"Unknown band(s): {', '.join(unknown)}. "
-                f"Known bands: {', '.join(KNOWN_BANDS)}"
+                f"Unknown band(s): {', '.join(unknown)}. Known bands: {', '.join(KNOWN_BANDS)}"
             )
 
     @property
@@ -167,8 +166,7 @@ class ClassStyle:
 
 
 CLASSES: tuple[ClassStyle, ...] = tuple(
-    ClassStyle(entry.name, entry.display, entry.color)
-    for entry in class_catalog.load_catalog()
+    ClassStyle(entry.name, entry.display, entry.color) for entry in class_catalog.load_catalog()
 )
 
 CLASS_NAMES: tuple[str, ...] = tuple(style.name for style in CLASSES)

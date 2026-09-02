@@ -137,9 +137,7 @@ def build_national_mosaic(
         raster_path = run_dir / f"{run_dir.name}_class_mosaic_clipped.tif"
         if not raster_path.is_file():
             tile_rasters = [
-                path
-                for path in run_dir.glob("TERRA_MODIS_*_class_*_clipped.tif")
-                if path.is_file()
+                path for path in run_dir.glob("TERRA_MODIS_*_class_*_clipped.tif") if path.is_file()
             ]
             if len(tile_rasters) == 1:
                 raster_path = tile_rasters[0]
@@ -162,9 +160,7 @@ def build_national_mosaic(
         with rasterio.open(raster_path) as src:
             if src.count != 1 or src.dtypes[0] != "uint8":
                 raise RuntimeError(f"expected a single-band uint8 raster: {raster_path}")
-            state_inputs.append(
-                StateInput(uf, run_dir, raster_path, src.bounds, src.crs, lut)
-            )
+            state_inputs.append(StateInput(uf, run_dir, raster_path, src.bounds, src.crs, lut))
         sources[uf] = raster_path.relative_to(output_root).as_posix()
 
     if not state_inputs:

@@ -15,9 +15,7 @@ from rasterio.warp import transform
 from agro_predictor import validation
 
 PIXEL_SIZE = 231.65635826
-RASTER_CRS = CRS.from_proj4(
-    "+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs"
-)
+RASTER_CRS = CRS.from_proj4("+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs")
 TRANSFORM = from_origin(-5_000_000, -2_000_000, PIXEL_SIZE, PIXEL_SIZE)
 RASTER_DATA = np.array([[1, 2], [255, 1]], dtype=np.uint8)
 
@@ -262,9 +260,7 @@ def test_validate_map_adds_area_weighted_metrics_when_areas_exist(tmp_path):
 
     validation.validate_map(run_dir, points_csv, state="MS")
 
-    payload = json.loads(
-        (run_dir / "validation" / "accuracy.json").read_text(encoding="utf-8")
-    )
+    payload = json.loads((run_dir / "validation" / "accuracy.json").read_text(encoding="utf-8"))
     assert "area_weighted" in payload
     assert isinstance(payload["area_weighted"]["overall_accuracy"], float)
 

@@ -121,9 +121,7 @@ def area_weighted_metrics(
 
     weight_total = sum(raw_weights.values())
     weights = {
-        class_name: (
-            float(raw_weights[class_name] / weight_total) if weight_total else 0.0
-        )
+        class_name: (float(raw_weights[class_name] / weight_total) if weight_total else 0.0)
         for class_name in column_classes
     }
 
@@ -155,9 +153,7 @@ def area_weighted_metrics(
             else 0.0
         )
         producer_accuracy[class_name] = (
-            float(correct_proportion / estimated_proportion)
-            if estimated_proportion
-            else None
+            float(correct_proportion / estimated_proportion) if estimated_proportion else None
         )
 
     user_accuracy = {}
@@ -167,12 +163,8 @@ def area_weighted_metrics(
             continue
 
         column_total = float(column_totals[class_name])
-        correct = (
-            float(cm.at[class_name, class_name]) if class_name in cm.index else 0.0
-        )
-        user_accuracy[class_name] = (
-            float(correct / column_total) if column_total else None
-        )
+        correct = float(cm.at[class_name, class_name]) if class_name in cm.index else 0.0
+        user_accuracy[class_name] = float(correct / column_total) if column_total else None
 
     variance = 0.0
     for class_name in column_classes:
@@ -181,10 +173,7 @@ def area_weighted_metrics(
         if weights[class_name] == 0 or column_total <= 1 or class_accuracy is None:
             continue
         variance += (
-            weights[class_name] ** 2
-            * class_accuracy
-            * (1 - class_accuracy)
-            / (column_total - 1)
+            weights[class_name] ** 2 * class_accuracy * (1 - class_accuracy) / (column_total - 1)
         )
 
     return {
@@ -236,9 +225,7 @@ def validate_map(
 
     n_points = len(sampled)
     n_unsampled = int(sampled["predicted_label"].isna().sum())
-    reference = (
-        "mapbiomas-c10" if points_csv.name.startswith("mapbiomas") else "user-labels"
-    )
+    reference = "mapbiomas-c10" if points_csv.name.startswith("mapbiomas") else "user-labels"
     payload = {
         **metrics,
         "n_points": n_points,

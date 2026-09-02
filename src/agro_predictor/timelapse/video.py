@@ -42,7 +42,9 @@ def assemble(
 
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
-        raise RuntimeError("ffmpeg is not installed; install it first (for example: brew install ffmpeg)")
+        raise RuntimeError(
+            "ffmpeg is not installed; install it first (for example: brew install ffmpeg)"
+        )
 
     output_directory = config.OUTPUT_ROOT / "timelapse" / "video"
     output_directory.mkdir(parents=True, exist_ok=True)

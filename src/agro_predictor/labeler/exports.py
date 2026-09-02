@@ -47,8 +47,7 @@ def _assign_split_cells(
     point_cells: list[tuple[int, int]],
 ) -> dict[tuple[int, int], str]:
     stored = {
-        (cell.cell_lon, cell.cell_lat): cell.bucket
-        for cell in session.scalars(select(SplitCell))
+        (cell.cell_lon, cell.cell_lat): cell.bucket for cell in session.scalars(select(SplitCell))
     }
     cells = set(point_cells)
     invalid_buckets = {
@@ -58,15 +57,12 @@ def _assign_split_cells(
     }
     if invalid_buckets:
         raise RuntimeError(
-            "stored split cells contain invalid bucket(s): "
-            + ", ".join(sorted(invalid_buckets))
+            "stored split cells contain invalid bucket(s): " + ", ".join(sorted(invalid_buckets))
         )
 
     counts = Counter(point_cells)
     total_points = len(point_cells)
-    holdout_points = sum(
-        count for cell, count in counts.items() if stored.get(cell) == "holdout"
-    )
+    holdout_points = sum(count for cell, count in counts.items() if stored.get(cell) == "holdout")
     new_cells = sorted(cells - stored.keys())
     permutation = np.random.default_rng(_SPLIT_SEED).permutation(len(new_cells))
     for position in permutation:
@@ -131,9 +127,7 @@ def _annotation_row(
 
 def _validated_export_frame(rows_to_export: list[dict]) -> pd.DataFrame:
     frame = pd.DataFrame(rows_to_export, columns=_EXPORT_COLUMNS)
-    frame = frame.sort_values(
-        ["longitude", "latitude"], kind="mergesort"
-    ).reset_index(drop=True)
+    frame = frame.sort_values(["longitude", "latitude"], kind="mergesort").reset_index(drop=True)
     errors = labels.validate_labels(frame)
     if errors:
         raise RuntimeError("\n".join(errors))
@@ -162,11 +156,7 @@ def export_run(
             )
 
         latest_annotations = _active_annotations(session, run_row.id)
-        eligible = [
-            pair
-            for pair in latest_annotations
-            if pair[1].decision in _ELIGIBLE_DECISIONS
-        ]
+        eligible = [pair for pair in latest_annotations if pair[1].decision in _ELIGIBLE_DECISIONS]
         skipped_not_eligible = len(latest_annotations) - len(eligible)
         if not eligible:
             raise RuntimeError(f"run '{run_name}' has no eligible annotations to export")
@@ -183,10 +173,7 @@ def export_run(
             )
             for candidate, annotation in eligible
         ]
-        point_cells = [
-            _cell_for_point(row["longitude"], row["latitude"])
-            for row in export_rows
-        ]
+        point_cells = [_cell_for_point(row["longitude"], row["latitude"]) for row in export_rows]
         buckets = _assign_split_cells(session, point_cells)
 
         train_rows = []

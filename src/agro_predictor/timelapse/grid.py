@@ -265,9 +265,7 @@ def national_mask(grid: GridSpec, decimation: int) -> np.ndarray:
         raise ValueError("decimation must be a positive integer")
 
     cache_path = (
-        config.TIMELAPSE_ROOT
-        / "masks-cache"
-        / f"{grid.grid_id}_national_mask_{decimation}.npy"
+        config.TIMELAPSE_ROOT / "masks-cache" / f"{grid.grid_id}_national_mask_{decimation}.npy"
     )
     if cache_path.exists():
         return np.load(cache_path, allow_pickle=False)

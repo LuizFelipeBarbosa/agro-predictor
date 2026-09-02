@@ -20,9 +20,7 @@ matplotlib.use("Agg")
 from agro_predictor import areas, config
 
 PIXEL_SIZE = 231.65635826
-RASTER_CRS = CRS.from_proj4(
-    "+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs"
-)
+RASTER_CRS = CRS.from_proj4("+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs")
 TRANSFORM = from_origin(-5_000_000, -2_000_000, PIXEL_SIZE, PIXEL_SIZE)
 RASTER_DATA = np.array(
     [
@@ -108,9 +106,7 @@ def test_class_areas_excludes_nodata_and_totals_classified_pixels(tmp_path):
     assert result.iloc[:-1]["pixels"].tolist() == [3, 4, 5]
     assert result.iloc[:-1]["pct"].sum() == pytest.approx(100.0, abs=1e-6)
     assert result.iloc[-1]["pixels"] == 12
-    assert result.iloc[-1]["km2"] == pytest.approx(
-        12 * areas.pixel_area_km2(TRANSFORM)
-    )
+    assert result.iloc[-1]["km2"] == pytest.approx(12 * areas.pixel_area_km2(TRANSFORM))
 
 
 def test_clip_to_boundary_drops_pixels_outside_rectangle(tmp_path):
@@ -171,9 +167,7 @@ def test_compare_to_benchmark_aggregates_and_keeps_uncategorized_class():
         ]
     )
 
-    comparison = areas.compare_to_benchmark(frame, "siga-ms-2023-24").set_index(
-        "category"
-    )
+    comparison = areas.compare_to_benchmark(frame, "siga-ms-2023-24").set_index("category")
 
     assert comparison.loc["soybean", "delta_pp"] == pytest.approx(8.2)
     assert comparison.loc["pasture", "delta_pp"] == pytest.approx(-8.3)

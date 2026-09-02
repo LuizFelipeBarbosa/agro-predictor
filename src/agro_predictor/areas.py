@@ -228,9 +228,7 @@ def compare_to_benchmark(areas_df: pd.DataFrame, benchmark_key: str) -> pd.DataF
         )
 
     covered_classes = {
-        class_name
-        for class_names in BENCHMARK_CATEGORIES.values()
-        for class_name in class_names
+        class_name for class_names in BENCHMARK_CATEGORIES.values() for class_name in class_names
     }
     for _, row in class_rows.loc[~class_rows["name"].isin(covered_classes)].iterrows():
         if isinstance(row["display"], str):
@@ -300,8 +298,7 @@ def render_preview(
     pct_by_code = {}
     if areas_df is not None:
         pct_by_code = {
-            int(row["code"]): row["pct"]
-            for _, row in areas_df[areas_df["code"].notna()].iterrows()
+            int(row["code"]): row["pct"] for _, row in areas_df[areas_df["code"].notna()].iterrows()
         }
     handles = []
     for entry in ordered_legend:

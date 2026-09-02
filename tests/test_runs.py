@@ -141,8 +141,7 @@ def test_labeler_runs_command_prints_manifest_summary(make_run_dir, monkeypatch,
 
     assert __main__.main() == 0
     assert capsys.readouterr().out == (
-        "test-run: window unknown, version v1, 3 classes, "
-        "class=1 bayes=1 probs=0, mosaic yes\n"
+        "test-run: window unknown, version v1, 3 classes, class=1 bayes=1 probs=0, mosaic yes\n"
     )
 
 

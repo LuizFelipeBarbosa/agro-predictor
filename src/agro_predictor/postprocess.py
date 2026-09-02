@@ -121,14 +121,11 @@ def constrain_urban(
                             codes, counts = np.unique(winning_codes, return_counts=True)
                             for code, count in zip(codes, counts, strict=True):
                                 class_name = names_by_code[int(code)]
-                                stats["per_target_class"][class_name] = (
-                                    stats["per_target_class"].get(class_name, 0)
-                                    + int(count)
-                                )
+                                stats["per_target_class"][class_name] = stats[
+                                    "per_target_class"
+                                ].get(class_name, 0) + int(count)
 
-            stats["tiles"].append(
-                {"tile": class_path.name, "reclassified": tile_reclassified}
-            )
+            stats["tiles"].append({"tile": class_path.name, "reclassified": tile_reclassified})
 
     _write_stats(run_dir, stats)
     return stats
@@ -174,9 +171,7 @@ def _probability_path(class_path: Path) -> Path | None:
     bayes = class_path.with_name(class_path.name.replace("_class_", "_bayes_", 1))
     if bayes.exists():
         return bayes
-    probabilities = class_path.with_name(
-        class_path.name.replace("_class_", "_probs_", 1)
-    )
+    probabilities = class_path.with_name(class_path.name.replace("_class_", "_probs_", 1))
     return probabilities if probabilities.exists() else None
 
 

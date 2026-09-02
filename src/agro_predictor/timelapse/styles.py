@@ -16,10 +16,7 @@ _NATURAL_STOPS = (
 )
 _NATURAL_STOP_POSITIONS = np.array([position * 255 for position, _ in _NATURAL_STOPS])
 _NATURAL_STOP_COLORS = np.array(
-    [
-        tuple(int(color[index : index + 2], 16) for index in (1, 3, 5))
-        for _, color in _NATURAL_STOPS
-    ]
+    [tuple(int(color[index : index + 2], 16) for index in (1, 3, 5)) for _, color in _NATURAL_STOPS]
 )
 NATURAL_EVI_LUT = np.column_stack(
     [

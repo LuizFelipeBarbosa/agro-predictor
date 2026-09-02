@@ -126,8 +126,7 @@ def load_manifest(run_dir: Path) -> RunManifest:
 
     bands_value = metadata.get("bands")
     if bands_value is not None and (
-        not isinstance(bands_value, list)
-        or any(not isinstance(band, str) for band in bands_value)
+        not isinstance(bands_value, list) or any(not isinstance(band, str) for band in bands_value)
     ):
         raise RuntimeError(
             f"Could not load run manifest from {run_dir}: 'bands' must be a list of strings"

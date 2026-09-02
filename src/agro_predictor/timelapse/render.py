@@ -81,15 +81,7 @@ def national_frame_paths(month: str, style: str) -> tuple[Path, Path]:
 
 def state_frame_path(month: str, uf: str, style: str) -> Path:
     """Return one state's transparent frame path."""
-    return (
-        config.OUTPUT_ROOT
-        / "timelapse"
-        / "frames"
-        / "uf"
-        / uf.upper()
-        / style
-        / f"{month}.png"
-    )
+    return config.OUTPUT_ROOT / "timelapse" / "frames" / "uf" / uf.upper() / style / f"{month}.png"
 
 
 def _save_png_atomic(img: Image.Image, path: Path) -> None:
@@ -218,17 +210,13 @@ def _render_state_frame(
     valid = fill.valid[row_start:row_stop, column_start:column_stop]
     mask = state_mask(grid, uf)
     if mask.shape != values.shape:
-        raise ValueError(f"state mask shape {mask.shape} does not match window shape {values.shape}")
+        raise ValueError(
+            f"state mask shape {mask.shape} does not match window shape {values.shape}"
+        )
 
     rgb = style.rgb(values, valid)
     padded = np.pad(mask, 1, mode="constant", constant_values=False)
-    eroded = (
-        mask
-        & padded[:-2, 1:-1]
-        & padded[2:, 1:-1]
-        & padded[1:-1, :-2]
-        & padded[1:-1, 2:]
-    )
+    eroded = mask & padded[:-2, 1:-1] & padded[2:, 1:-1] & padded[1:-1, :-2] & padded[1:-1, 2:]
     edge = mask & ~eroded
     rgb[edge] = (60, 60, 65)
     alpha = np.where(mask, 255, 0).astype(np.uint8)
@@ -290,8 +278,8 @@ def render_range(
                 counter=counter,
                 force=force,
             )
-            render_stages = manifest.data["stages"].setdefault("render", {}).setdefault(
-                style_name, {}
+            render_stages = (
+                manifest.data["stages"].setdefault("render", {}).setdefault(style_name, {})
             )
             render_stages["national"] = True
             render_stages["national_nb"] = True
@@ -311,8 +299,8 @@ def render_range(
                     annotations=annotations,
                     force=force,
                 )
-                render_stages = manifest.data["stages"].setdefault("render", {}).setdefault(
-                    style_name, {}
+                render_stages = (
+                    manifest.data["stages"].setdefault("render", {}).setdefault(style_name, {})
                 )
                 render_stages[f"uf.{normalized_uf}"] = True
                 save_manifest(manifest)

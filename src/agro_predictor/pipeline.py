@@ -226,9 +226,7 @@ def _filter_full_series(samples, steps: int = EXPECTED_TIMELINE_STEPS):
 
     # Deliberate private-attribute access is contained at the pysits/R boundary.
     instance = samples._instance
-    series_lengths = ro.r["vapply"](
-        instance.rx2("time_series"), ro.r["nrow"], ro.IntVector([0])
-    )
+    series_lengths = ro.r["vapply"](instance.rx2("time_series"), ro.r["nrow"], ro.IntVector([0]))
     keep = ro.r["=="](series_lengths, steps)
     return SITSTimeSeriesModel(instance.rx(keep, True))
 
@@ -425,9 +423,7 @@ def run(config: RunConfig) -> Path:
     labels_frame = load_labels()
     if config.samples_csv:
         if config.human_labels_csv is not None:
-            training_csv, merge_stats = _prepare_human_training_points(
-                config, output_dir
-            )
+            training_csv, merge_stats = _prepare_human_training_points(config, output_dir)
             write_training_manifest(
                 output_dir / "training_manifest.json",
                 base_csv=Path(config.samples_csv),
@@ -512,9 +508,7 @@ def run(config: RunConfig) -> Path:
         encoding="utf-8",
     )
     if config.use_labels and not labels_frame.empty:
-        canonical_frame(labels_frame).to_csv(
-            output_dir / "training_labels.csv", index=False
-        )
+        canonical_frame(labels_frame).to_csv(output_dir / "training_labels.csv", index=False)
         try:
             _write_review_csv(
                 class_map,
@@ -570,9 +564,7 @@ def _write_review_csv(
 
     class_df = predicted.loc[:, ["longitude", "latitude", "label"]].copy()
     class_labels = [str(label) for label in sits_labels(probs_cube)]
-    probs_df = probabilities.loc[
-        :, ["longitude", "latitude", *class_labels]
-    ].copy()
+    probs_df = probabilities.loc[:, ["longitude", "latitude", *class_labels]].copy()
     review = merge_review_frames(canonical, class_df, probs_df)
     review.to_csv(dest, index=False)
 
@@ -590,9 +582,7 @@ def export_review(run_name: str, version: str | None = None) -> Path:
 
     legend_path = output_dir / "run_labels.json"
     if not legend_path.exists():
-        raise RuntimeError(
-            "re-run the classification to record the legend (run_labels.json)"
-        )
+        raise RuntimeError("re-run the classification to record the legend (run_labels.json)")
 
     try:
         legend = json.loads(legend_path.read_text(encoding="utf-8"))
@@ -787,9 +777,7 @@ def _validate_holdout(config: RunConfig, holdout_csv: Path) -> None:
         train_samples = load_era_samples(config, cube, csv_path=train_csv)
         holdout_samples = load_era_samples(config, cube, csv_path=holdout_csv)
     else:
-        train_samples, holdout_samples = _load_holdout_era_caches(
-            config, train_csv, holdout_csv
-        )
+        train_samples, holdout_samples = _load_holdout_era_caches(config, train_csv, holdout_csv)
 
     train_samples = _maybe_rebalance(train_samples, config)
     print("Running independent holdout validation (random forest)...")
@@ -903,9 +891,7 @@ def _validation_output_dir(
         config.rebalance,
     )
     return (
-        OUTPUT_ROOT
-        / "validation"
-        / f"{name}-{date.today().isoformat()}-{variant}"  # noqa: DTZ011
+        OUTPUT_ROOT / "validation" / f"{name}-{date.today().isoformat()}-{variant}"  # noqa: DTZ011
     )
 
 
@@ -930,7 +916,4 @@ def _finalize(output_dir: Path, name: str, config: RunConfig) -> None:
             command = f"agro-predictor areas --dir {output_dir} --state {state}"
         else:
             command = f"agro-predictor areas --dir {output_dir} --no-clip"
-        print(
-            "Areas/preview failed; outputs are safe. Re-run later: "
-            f"{command}"
-        )
+        print(f"Areas/preview failed; outputs are safe. Re-run later: {command}")

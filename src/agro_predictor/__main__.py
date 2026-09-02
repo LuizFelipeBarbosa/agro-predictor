@@ -297,10 +297,15 @@ def _write_sample_split(
     holdout.to_csv(holdout_path, index=False)
 
     counts = train["label"].value_counts().rename("train").to_frame()
-    counts = counts.join(
-        holdout["label"].value_counts().rename("holdout"),
-        how="outer",
-    ).fillna(0).astype(int).sort_index()
+    counts = (
+        counts.join(
+            holdout["label"].value_counts().rename("holdout"),
+            how="outer",
+        )
+        .fillna(0)
+        .astype(int)
+        .sort_index()
+    )
     counts.index.name = "label"
     print(counts.to_string())
     print(f"Train: {len(train)} samples -> {train_path}")
@@ -425,9 +430,7 @@ def _labeler_command(args: argparse.Namespace) -> int:
                 f"{result.run_name}: inserted {result.inserted}, "
                 f"skipped existing {result.skipped_existing}"
             )
-            class_counts = ", ".join(
-                f"{name}={count}" for name, count in result.per_class.items()
-            )
+            class_counts = ", ".join(f"{name}={count}" for name, count in result.per_class.items())
             strategy_counts = ", ".join(
                 f"{name}={count}" for name, count in result.per_strategy.items()
             )
@@ -453,9 +456,7 @@ def _labeler_command(args: argparse.Namespace) -> int:
             print(f"Export id: {result.export_id}")
             print(f"Train: {result.train_count}")
             print(f"Holdout: {result.holdout_count}")
-            counts = ", ".join(
-                f"{label}={count}" for label, count in result.per_class.items()
-            )
+            counts = ", ".join(f"{label}={count}" for label, count in result.per_class.items())
             print(f"Per class: {counts or 'none'}")
             print(f"Skipped not eligible: {result.skipped_not_eligible}")
             print(f"Training CSV: {result.training_path}")
@@ -527,9 +528,7 @@ def _print_run_comparison(metrics_by_run: list[tuple[str, dict]]) -> None:
 
     first_name, first_metrics = metrics_by_run[0]
     second_name, second_metrics = metrics_by_run[1]
-    classes = sorted(
-        set().union(*(metrics["per_class"] for _, metrics in metrics_by_run))
-    )
+    classes = sorted(set().union(*(metrics["per_class"] for _, metrics in metrics_by_run)))
     headers = ["class"]
     for run_name, _ in metrics_by_run:
         headers.extend([f"{run_name} producer", f"{run_name} user"])
@@ -557,9 +556,7 @@ def _print_run_comparison(metrics_by_run: list[tuple[str, dict]]) -> None:
             first_value = first_class.get(metric_name)
             second_value = second_class.get(metric_name)
             values.append(
-                None
-                if first_value is None or second_value is None
-                else second_value - first_value
+                None if first_value is None or second_value is None else second_value - first_value
             )
         rows.append([class_name, *(_metric_text(value) for value in values)])
     print()
@@ -669,13 +666,9 @@ def _parse_args() -> argparse.Namespace:
         help="cube version (defaults to the one recorded in run_labels.json)",
     )
 
-    labeler_parser = sub.add_parser(
-        "labeler", help="inspect completed runs for the web labeler"
-    )
+    labeler_parser = sub.add_parser("labeler", help="inspect completed runs for the web labeler")
     labeler_sub = labeler_parser.add_subparsers(dest="labeler_command", required=True)
-    labeler_runs = labeler_sub.add_parser(
-        "runs", help="list completed runs and their manifests"
-    )
+    labeler_runs = labeler_sub.add_parser("runs", help="list completed runs and their manifests")
     labeler_runs.add_argument(
         "--output-root", type=Path, help="override the output/ directory to scan"
     )
@@ -739,9 +732,7 @@ def _parse_args() -> argparse.Namespace:
         type=_parse_rebalance,
         help="oversampling and undersampling targets as OVER,UNDER",
     )
-    validate.add_argument(
-        "--no-labels", action="store_true", help="train on canned samples only"
-    )
+    validate.add_argument("--no-labels", action="store_true", help="train on canned samples only")
     validate.add_argument(
         "--samples-csv",
         help="validate cached era samples from this CSV instead of canned samples",
@@ -776,10 +767,7 @@ def _parse_args() -> argparse.Namespace:
         action="append",
         type=_parse_extra_bbox,
         default=None,
-        help=(
-            "extra sampling region as LON_MIN,LAT_MIN,LON_MAX,LAT_MAX,WINDOWS "
-            "(repeatable)"
-        ),
+        help=("extra sampling region as LON_MIN,LAT_MIN,LON_MAX,LAT_MAX,WINDOWS (repeatable)"),
     )
 
     areas = sub.add_parser(
@@ -823,10 +811,7 @@ def _parse_args() -> argparse.Namespace:
         "--max-distance-m",
         type=float,
         default=2000.0,
-        help=(
-            "max distance (m) from built-up footprint before an Urban pixel is "
-            "reclassified"
-        ),
+        help=("max distance (m) from built-up footprint before an Urban pixel is reclassified"),
     )
 
     prefetch = sub.add_parser("prefetch", help="download BDC imagery into the local cache")
