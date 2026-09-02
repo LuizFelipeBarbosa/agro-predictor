@@ -191,6 +191,11 @@ def test_load_model_series_sums_soy_rotations_and_ignores_non_year_entries(tmp_p
     assert 2026 not in result["forest"]
 
 
+def test_other_crop_is_cropland_but_not_soy():
+    assert "Other_Crop" in score_ground_truth.MODEL_SERIES["cropland"]
+    assert "Other_Crop" not in score_ground_truth.MODEL_SERIES["soy"]
+
+
 def test_compare_reports_hand_computed_correlation_and_ratios():
     result = score_ground_truth.compare(
         {2020: 2.0, 2021: 4.0, 2022: 6.0, 2024: 100.0},

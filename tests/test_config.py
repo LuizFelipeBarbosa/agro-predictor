@@ -42,6 +42,23 @@ def test_apply_recipe_sets_pinned_fields_and_preserves_other_config():
     assert updated.roi == cfg.roi
 
 
+def test_v3x_recipe_only_adds_other_crop_and_updates_legend():
+    v3 = config.RECIPES["v3"]
+    v3x = config.RECIPES["v3x"]
+
+    assert v3x.extra_classes == ("Other_Crop",)
+    assert v3x.legend_version == "mb-c10-v3x"
+    assert (
+        replace(
+            v3x,
+            name=v3.name,
+            legend_version=v3.legend_version,
+            extra_classes=v3.extra_classes,
+        )
+        == v3
+    )
+
+
 def test_full_state_takes_a_state_code():
     goias = config.full_state("GO")
     assert goias.name == "go-2023-2024"
@@ -106,7 +123,7 @@ def test_canned_sample_band_validation_rejects_red_and_blue():
 
 
 def test_class_registry_invariants():
-    assert len(config.CLASSES) == 18
+    assert len(config.CLASSES) == 19
     assert len({style.name for style in config.CLASSES}) == len(config.CLASSES)
     assert len({style.color for style in config.CLASSES}) == len(config.CLASSES)
     assert all(re.fullmatch(r"#[0-9a-fA-F]{6}", style.color) for style in config.CLASSES)

@@ -179,6 +179,24 @@ def test_rr_class_map_uses_plain_class_map():
 
     assert rr_class_map == CLASS_MAP
     assert rr_class_map[12] == "Grassland"
+    assert 41 not in rr_class_map
+
+
+def test_class_map_for_state_adds_requested_optional_class():
+    class_map = class_map_for_state("RS", extra_classes=("Other_Crop",))
+
+    assert class_map[41] == "Other_Crop"
+    assert set(class_map.items()) == set(CLASS_MAP.items()) | {(41, "Other_Crop")}
+    assert 41 not in CLASS_MAP
+
+
+def test_class_map_for_state_empty_extra_classes_preserves_default():
+    assert class_map_for_state("RS", extra_classes=()) == class_map_for_state("RS") == CLASS_MAP
+
+
+def test_class_map_for_state_rejects_unknown_optional_class():
+    with pytest.raises(ValueError, match="Unknown optional class 'Unknown_Crop'"):
+        class_map_for_state("RS", extra_classes=("Unknown_Crop",))
 
 
 def test_state_class_map_lookup_is_case_insensitive():

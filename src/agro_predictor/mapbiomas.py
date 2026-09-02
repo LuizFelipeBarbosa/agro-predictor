@@ -16,7 +16,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -81,11 +81,24 @@ CLASS_MAP = {
     46: "Coffee",
 }
 
+OPTIONAL_CLASS_CODES: dict[str, set[int]] = {"Other_Crop": {41}}
+
 STATE_CLASS_MAP_OVERRIDES: dict[str, dict[int, str]] = {}
 
 
-def class_map_for_state(uf: str) -> dict[int, str]:
-    return CLASS_MAP | STATE_CLASS_MAP_OVERRIDES.get(uf.upper(), {})
+def class_map_for_state(uf: str, *, extra_classes: Iterable[str] = ()) -> dict[int, str]:
+    class_map = CLASS_MAP | STATE_CLASS_MAP_OVERRIDES.get(uf.upper(), {})
+    for class_name in sorted(set(extra_classes)):
+        try:
+            class_codes = OPTIONAL_CLASS_CODES[class_name]
+        except KeyError as error:
+            valid_names = ", ".join(OPTIONAL_CLASS_CODES)
+            raise ValueError(
+                f"Unknown optional class {class_name!r}. Valid optional classes: {valid_names}"
+            ) from error
+        for class_code in sorted(class_codes):
+            class_map[class_code] = class_name
+    return class_map
 
 
 # A MODIS pixel (231.66 m) spans ~7.7 MapBiomas pixels (30 m); an 8x8 block
@@ -119,9 +132,11 @@ def pool_cache_key(
     window_px: int,
     min_windows: int,
     extra_regions: tuple,
+    extra_classes: Iterable[str] = (),
 ) -> str:
     """Return a stable digest of every input that determines a point pool."""
-    inputs = {
+    requested_extra_classes = tuple(extra_classes)
+    inputs: dict[str, object] = {
         "uf": uf,
         "stability_years": stability_years,
         "seed": seed,
@@ -131,12 +146,14 @@ def pool_cache_key(
         "min_windows": min_windows,
         "extra_regions": extra_regions,
         "mapbiomas_url": MAPBIOMAS_URL,
-        "class_map": sorted(class_map_for_state(uf).items()),
+        "class_map": sorted(class_map_for_state(uf, extra_classes=requested_extra_classes).items()),
         "block": BLOCK,
         "min_class_samples": MIN_CLASS_SAMPLES,
         "min_class_windows": MIN_CLASS_WINDOWS,
         "legend_version": LEGEND_VERSION,
     }
+    if requested_extra_classes:
+        inputs["extra_classes"] = sorted(set(requested_extra_classes))
     canonical = json.dumps(inputs, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
@@ -151,10 +168,12 @@ def collect_stable_points(
     window_px: int,
     min_windows: int,
     extra_regions: tuple[ExtraRegion, ...] = (),
+    extra_classes: Iterable[str] = (),
     use_cache: bool = True,
     cache_dir: Path | None = None,
 ) -> PointPool:
     """Collect stable points from MapBiomas COG windows, with an optional disk cache."""
+    requested_extra_classes = tuple(extra_classes)
     cache_path = None
     if use_cache:
         cache_root = cache_dir or config.LABELS_CACHE_DIR / "mapbiomas_points"
@@ -167,6 +186,7 @@ def collect_stable_points(
             window_px=window_px,
             min_windows=min_windows,
             extra_regions=extra_regions,
+            extra_classes=requested_extra_classes,
         )
         cache_path = cache_root / f"{uf}_{key}.json"
         if cache_path.exists():
@@ -185,7 +205,7 @@ def collect_stable_points(
                 windows_visited=cached["windows_visited"],
             )
 
-    class_map = class_map_for_state(uf)
+    class_map = class_map_for_state(uf, extra_classes=requested_extra_classes)
     os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
     boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
     lon_min, lat_min, lon_max, lat_max = boundary.total_bounds
@@ -363,6 +383,7 @@ def sample_state(
     min_windows: int = 40,
     extra_regions: tuple[ExtraRegion, ...] = (),
     *,
+    extra_classes: Iterable[str] = (),
     stability_years: tuple[int, int] | None = None,
     use_cache: bool = True,
 ) -> pd.DataFrame:
@@ -380,6 +401,7 @@ def sample_state(
         window_px=window_px,
         min_windows=min_windows,
         extra_regions=extra_regions,
+        extra_classes=extra_classes,
         use_cache=use_cache,
     )
     rng = np.random.default_rng(seed)
@@ -397,11 +419,12 @@ def write_sample_sidecar(
     legend_version: str,
     class_map: dict[int, str],
     pool_key: str,
+    extra_classes: Iterable[str] = (),
 ) -> Path:
     """Write sample provenance beside a CSV and return the metadata path."""
     sidecar_path = Path(f"{csv_path}.meta.json")
     # JSON object keys are strings, so class IDs are stringified by json.dumps.
-    metadata = {
+    metadata: dict[str, object] = {
         "uf": uf,
         "stability_years": stability_years,
         "seed": seed,
@@ -410,6 +433,9 @@ def write_sample_sidecar(
         "class_map": class_map,
         "pool_key": pool_key,
     }
+    requested_extra_classes = tuple(extra_classes)
+    if requested_extra_classes:
+        metadata["extra_classes"] = requested_extra_classes
     sidecar_path.write_text(
         f"{json.dumps(metadata, indent=2, sort_keys=True)}\n",
         encoding="utf-8",

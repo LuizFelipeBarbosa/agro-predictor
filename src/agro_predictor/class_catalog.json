@@ -178,5 +178,15 @@
     "requires_temporal_evidence": false,
     "human_selectable": true,
     "aliases": ["Bare_Sand"]
+  },
+  {
+    "name": "Other_Crop",
+    "display": "Other temporary crops",
+    "color": "#636363",
+    "group": "crop_rotation",
+    "description": "Temporary crops represented by MapBiomas class 41 and not assigned to a crop-specific training class.",
+    "requires_temporal_evidence": false,
+    "human_selectable": true,
+    "aliases": []
   }
 ]

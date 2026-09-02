@@ -43,7 +43,11 @@ def synthetic_raster_harness(monkeypatch):
     boundary.total_bounds = (10.0, -4.32, 10.32, -4.0)
     monkeypatch.setattr(mapbiomas, "fetch_state_boundary", lambda uf: "boundary.json")
     monkeypatch.setattr(mapbiomas.gpd, "read_file", lambda path: boundary)
-    monkeypatch.setattr(mapbiomas, "class_map_for_state", lambda uf: {3: "Forest", 15: "Pasture"})
+    monkeypatch.setattr(
+        mapbiomas,
+        "class_map_for_state",
+        lambda uf, *, extra_classes=(): {3: "Forest", 15: "Pasture"},
+    )
     monkeypatch.setattr(mapbiomas, "MIN_CLASS_SAMPLES", 1)
     monkeypatch.setattr(mapbiomas, "MIN_CLASS_WINDOWS", 1)
 
@@ -187,6 +191,7 @@ def test_pool_cache_key_changes_for_every_pool_input(monkeypatch):
     base = mapbiomas.pool_cache_key("ZZ", **arguments)
 
     assert len(base) == 16
+    assert mapbiomas.pool_cache_key("ZZ", **arguments, extra_classes=("Other_Crop",)) != base
     assert mapbiomas.pool_cache_key("ZZ", **(arguments | {"seed": 43})) != base
     assert mapbiomas.pool_cache_key("ZZ", **(arguments | {"per_class": 201})) != base
     assert (
@@ -226,3 +231,21 @@ def test_write_sample_sidecar_records_expected_provenance(tmp_path):
         "class_map": {"3": "Forest", "15": "Pasture"},
         "pool_key": "0123456789abcdef",
     }
+
+
+def test_write_sample_sidecar_records_requested_extra_classes(tmp_path):
+    sidecar_path = mapbiomas.write_sample_sidecar(
+        tmp_path / "samples.csv",
+        uf="RS",
+        stability_years=(2023, 2024),
+        seed=42,
+        per_class=200,
+        legend_version="mb-c10-v3x",
+        class_map=mapbiomas.class_map_for_state("RS", extra_classes=("Other_Crop",)),
+        pool_key="fedcba9876543210",
+        extra_classes=("Other_Crop",),
+    )
+
+    metadata = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    assert metadata["extra_classes"] == ["Other_Crop"]
+    assert metadata["class_map"]["41"] == "Other_Crop"

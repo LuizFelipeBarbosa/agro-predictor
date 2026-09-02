@@ -39,6 +39,7 @@ BENCHMARK_CATEGORIES: dict[str, tuple[str, ...]] = {
         "Soy_Millet",
         "Soy_Sorghum",
     ),
+    "other_crop": ("Other_Crop",),
     "eucalyptus": ("Planted_Forest",),
     "native": ("Cerrado", "Forest", "Wetland", "Grassland"),
     "pasture": ("Pasture",),

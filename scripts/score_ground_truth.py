@@ -37,6 +37,7 @@ MODEL_SERIES = {
         "Soy_Fallow",
         "Soy_Millet",
         "Soy_Sorghum",
+        "Other_Crop",
         "Sugarcane",
         "Rice",
         "Coffee",

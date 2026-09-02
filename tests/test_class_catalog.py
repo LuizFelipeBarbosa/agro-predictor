@@ -25,12 +25,16 @@ def test_catalog_preserves_class_styles_and_order():
         ("Cotton", "Cotton", "#f781bf"),
         ("Urban", "Urban / built-up", "#af2a2a"),
         ("Bare", "Bare / sand / rock", "#c9b48a"),
+        ("Other_Crop", "Other temporary crops", "#636363"),
     ]
 
     catalog = class_catalog.load_catalog()
 
     assert [(entry.name, entry.display, entry.color) for entry in catalog] == expected
     assert [(style.name, style.display, style.color) for style in config.CLASSES] == expected
+    assert [(entry.name, entry.display, entry.color) for entry in catalog[:13]] == expected[:13]
+    assert catalog[-1].name == "Other_Crop"
+    assert len({entry.color for entry in catalog}) == len(catalog)
 
 
 def test_catalog_groups_and_selection_metadata():
@@ -55,6 +59,7 @@ def test_catalog_groups_and_selection_metadata():
         "Rice",
         "Coffee",
         "Cotton",
+        "Other_Crop",
     }
     assert {name for name, group in groups.items() if group == "managed_vegetation"} == {
         "Pasture",

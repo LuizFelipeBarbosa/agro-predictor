@@ -58,6 +58,7 @@ class Recipe:
     prior_tau: float | None
     footprint_classes: tuple[str, ...]
     legend_version: str
+    extra_classes: tuple[str, ...] = ()
 
 
 RECIPES: dict[str, Recipe] = {
@@ -84,6 +85,12 @@ RECIPES: dict[str, Recipe] = {
         "mb-c10-v3",
     ),
 }
+RECIPES["v3x"] = replace(
+    RECIPES["v3"],
+    name="v3x",
+    legend_version="mb-c10-v3x",
+    extra_classes=("Other_Crop",),
+)
 
 # BDC data on data.inpe.br is open access (verified 2026-08: anonymous range
 # requests succeed) and sits ships a default token, so no BDC_ACCESS_KEY is

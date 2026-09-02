@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from agro_predictor import __main__ as cli
 from agro_predictor import config
 from agro_predictor.__main__ import _apply_overrides, _parse_args, _parse_extra_bbox, main
 
@@ -116,12 +117,105 @@ def test_make_samples_extra_bbox_defaults_to_none(monkeypatch):
     args = _parse_args()
 
     assert args.extra_bbox is None
+    assert args.extra_classes == ()
 
 
 def test_make_samples_out_parses_as_path():
     args = _parse_args(["make-samples", "--out", "custom/samples.csv"])
 
     assert args.out == Path("custom/samples.csv")
+
+
+def test_make_samples_optional_class_and_recipe_options_parse():
+    args = _parse_args(
+        ["make-samples", "--recipe", "v3x", "--extra-classes", "Other_Crop,Future_Crop"]
+    )
+
+    assert args.recipe == "v3x"
+    assert args.extra_classes == ("Other_Crop", "Future_Crop")
+
+
+def test_make_samples_help_documents_recipe_and_extra_classes(capsys):
+    with pytest.raises(SystemExit, match="0"):
+        _parse_args(["make-samples", "--help"])
+
+    help_text = capsys.readouterr().out
+    assert "--recipe" in help_text
+    assert "--extra-classes" in help_text
+
+
+@pytest.mark.parametrize("command", ["make-samples", "run", "validate"])
+def test_recipe_help_choices_include_v3x(command, capsys):
+    with pytest.raises(SystemExit, match="0"):
+        _parse_args([command, "--help"])
+
+    assert "v3x" in capsys.readouterr().out
+
+
+class _FakeSampleFrame:
+    empty = False
+
+    def __init__(self):
+        self.attrs = {"legend_version": "mb-c10-v3"}
+
+    def __len__(self):
+        return 1
+
+    def to_csv(self, path, *, index):
+        assert index is False
+        Path(path).write_text("label\nOther_Crop\n", encoding="utf-8")
+
+
+def _record_make_samples_extra_classes(monkeypatch, tmp_path, arguments):
+    recorded = []
+    fake_mapbiomas = types.ModuleType("agro_predictor.mapbiomas")
+
+    def record_call(*args, extra_classes=(), **kwargs):
+        recorded.append(tuple(extra_classes))
+
+    fake_mapbiomas.stability_years_for = lambda crop_year_end: (2023, 2024)
+    fake_mapbiomas.pool_cache_key = lambda *args, extra_classes=(), **kwargs: (
+        record_call(extra_classes=extra_classes) or "0123456789abcdef"
+    )
+    fake_mapbiomas.sample_state = lambda *args, extra_classes=(), **kwargs: (
+        record_call(extra_classes=extra_classes) or _FakeSampleFrame()
+    )
+    fake_mapbiomas.class_map_for_state = lambda *args, extra_classes=(): (
+        record_call(extra_classes=extra_classes) or {41: "Other_Crop"}
+    )
+    fake_mapbiomas.write_sample_sidecar = lambda *args, extra_classes=(), **kwargs: record_call(
+        extra_classes=extra_classes
+    )
+    monkeypatch.setitem(sys.modules, "agro_predictor.mapbiomas", fake_mapbiomas)
+    monkeypatch.setattr(
+        cli,
+        "_write_sample_split",
+        lambda frame, dest: (
+            dest.with_name("samples_train.csv"),
+            dest.with_name("samples_holdout.csv"),
+        ),
+    )
+
+    result = main(["make-samples", "--out", str(tmp_path / "samples.csv"), *arguments])
+
+    assert result == 0
+    return recorded
+
+
+def test_make_samples_uses_recipe_extra_classes(monkeypatch, tmp_path):
+    recorded = _record_make_samples_extra_classes(monkeypatch, tmp_path, ["--recipe", "v3x"])
+
+    assert recorded == [("Other_Crop",)] * 4
+
+
+def test_make_samples_explicit_extra_classes_override_recipe(monkeypatch, tmp_path):
+    recorded = _record_make_samples_extra_classes(
+        monkeypatch,
+        tmp_path,
+        ["--recipe", "v3x", "--extra-classes", ""],
+    )
+
+    assert recorded == [()] * 4
 
 
 def test_parse_extra_bbox_returns_typed_tuple():

@@ -18,6 +18,18 @@ from agro_predictor import config
 _OVERRIDE_ARG_NAMES = {"start_date": "start", "end_date": "end", "memsize_gb": "memsize"}
 
 
+class _StoreExtraClasses(argparse.Action):
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        namespace.extra_classes_explicit = True
+
+
 def _base_config(args: argparse.Namespace) -> config.RunConfig:
     if args.preset == "smoke":
         cfg = config.smoke()
@@ -153,6 +165,14 @@ def _cmd_make_samples(args: argparse.Namespace) -> int:
         write_sample_sidecar,
     )
 
+    recipe = config.RECIPES[args.recipe] if args.recipe is not None else None
+    extra_classes = (
+        args.extra_classes
+        if args.extra_classes_explicit
+        else recipe.extra_classes
+        if recipe is not None
+        else ()
+    )
     start = args.start or config.CROP_YEAR_START
     end = args.end or config.CROP_YEAR_END
     crop_year_end = config.crop_year_end(end)
@@ -171,6 +191,7 @@ def _cmd_make_samples(args: argparse.Namespace) -> int:
         window_px=window_px,
         min_windows=min_windows,
         extra_regions=extra_regions,
+        extra_classes=extra_classes,
     )
     frame = sample_state(
         args.state,
@@ -182,6 +203,7 @@ def _cmd_make_samples(args: argparse.Namespace) -> int:
         seed=seed,
         min_windows=min_windows,
         extra_regions=extra_regions,
+        extra_classes=extra_classes,
         stability_years=stability_years,
         use_cache=not args.no_cache,
     )
@@ -197,9 +219,12 @@ def _cmd_make_samples(args: argparse.Namespace) -> int:
         stability_years=stability_years,
         seed=seed,
         per_class=args.per_class,
-        legend_version=frame.attrs["legend_version"],
-        class_map=class_map_for_state(args.state),
+        legend_version=(
+            recipe.legend_version if recipe is not None else frame.attrs["legend_version"]
+        ),
+        class_map=class_map_for_state(args.state, extra_classes=extra_classes),
         pool_key=pool_key,
+        extra_classes=extra_classes,
     )
     print(f"Wrote {len(frame)} samples: {dest}")
     train_path, _ = _write_sample_split(frame, dest)
@@ -840,6 +865,15 @@ def _build_parser() -> argparse.ArgumentParser:
     make_samples.add_argument("--state", default="MS", help="state code (UF)")
     make_samples.add_argument("--start", help="crop-year start (YYYY-MM-DD)")
     make_samples.add_argument("--end", help="crop-year end (YYYY-MM-DD)")
+    make_samples.add_argument("--recipe", choices=tuple(config.RECIPES))
+    make_samples.add_argument(
+        "--extra-classes",
+        action=_StoreExtraClasses,
+        type=_parse_classes,
+        default=(),
+        help="comma-separated optional MapBiomas training classes",
+    )
+    make_samples.set_defaults(extra_classes_explicit=False)
     make_samples.add_argument("--out", type=Path)
     make_samples.add_argument("--per-class", type=int, default=200)
     make_samples.add_argument(

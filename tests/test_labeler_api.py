@@ -116,7 +116,7 @@ def test_run_listing_manifest_progress_and_classes(api_context):
     progress = client.get("/api/runs/test-run/progress")
 
     assert classes.status_code == 200
-    assert len(classes.json()) == 18
+    assert len(classes.json()) == 19
     assert run_list.status_code == 200
     assert run_list.json() == [
         {
