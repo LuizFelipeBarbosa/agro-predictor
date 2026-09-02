@@ -1,8 +1,11 @@
 """Build monthly EVI baselines and a cumulative vegetation-loss counter."""
 
+import hashlib
 import json
 import os
-from dataclasses import dataclass
+import warnings
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +23,82 @@ PERSISTENCE_MONTHS = 6
 COUNTER_LABEL = "Vegetation loss since 2000"
 ATTRIBUTION_LABEL = "Vegetation loss by month of first decline"
 STRIP_ALIGNMENT = 512
+_POPCOUNT_TABLE = np.array(
+    [bin(value).count("1") for value in range(65536)],  # noqa: FURB161 -- specified construction
+    dtype=np.uint8,
+)
+_POPCOUNT_TABLE.setflags(write=False)
+
+
+@dataclass(frozen=True)
+class DetectorParams:
+    """Parameters controlling vegetation-loss detection and persistence."""
+
+    version: str = "v1"
+    baseline_stat: str = "mean"
+    threshold_abs: int = 1500
+    mad_k: float = 3.0
+    fraction: float = 0.65
+    persistence_m: int = 6
+    persistence_n: int = 6
+    demean_block_px: int = 0
+    recovery_months: int = 0
+    recovery_m: int = 0
+
+    def __post_init__(self) -> None:
+        if self.version not in {"v1", "v2"}:
+            raise ValueError("version must be 'v1' or 'v2'")
+        if self.baseline_stat not in {"mean", "loyo", "p75"}:
+            raise ValueError("baseline_stat must be 'mean', 'loyo', or 'p75'")
+        if type(self.persistence_n) is not int or not 1 <= self.persistence_n <= 16:
+            raise ValueError("persistence_n must be a positive int no greater than 16")
+        if (
+            type(self.persistence_m) is not int
+            or self.persistence_m <= 0
+            or self.persistence_m > self.persistence_n
+        ):
+            raise ValueError("persistence_m must be a positive int no greater than persistence_n")
+
+    def detector_id(self) -> str:
+        """Return the canonical name or stable hash for this detector configuration."""
+        if (
+            self.version == "v1"
+            and self.threshold_abs == 1500
+            and self.persistence_m == 6
+            and self.persistence_n == 6
+        ):
+            return "v1"
+
+        encoded = json.dumps(sorted(asdict(self).items()), separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()[:12]
+
+    @classmethod
+    def from_json(cls, text: str) -> "DetectorParams":
+        """Parse and type-coerce a JSON object into detector parameters."""
+        try:
+            values = json.loads(text)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise ValueError(f"detector params must be a JSON object: {error}") from error
+        if not isinstance(values, dict):
+            raise ValueError("detector params must be a JSON object")  # noqa: TRY004
+
+        parameter_types = {field.name: field.type for field in fields(cls)}
+        for key in values:
+            if key not in parameter_types:
+                raise ValueError(f"unknown detector parameter {key!r}")
+
+        coerced = {}
+        for key, value in values.items():
+            expected_type = parameter_types[key]
+            if expected_type is int and isinstance(value, bool):
+                raise ValueError(f"detector parameter {key!r} must be an int, not bool")
+            try:
+                coerced[key] = expected_type(value)
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    f"detector parameter {key!r} must be coercible to {expected_type.__name__}"
+                ) from error
+        return cls(**coerced)
 
 
 @dataclass(frozen=True)
@@ -40,42 +119,105 @@ def baseline_path(calendar_month: str) -> Path:
     return config.TIMELAPSE_ROOT / "baseline" / f"{calendar_month}.tif"
 
 
-def _write_baseline(path: Path, values: np.ndarray, grid: GridSpec) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = path.with_suffix(path.suffix + ".tmp")
+def _baseline_stat_path(calendar_month: str, suffix: str) -> Path:
+    return config.TIMELAPSE_ROOT / "baseline" / f"{calendar_month}_{suffix}.tif"
+
+
+def _baseline_profile(grid: GridSpec, *, dtype: str, nodata: int | None) -> dict:
+    return {
+        "driver": "GTiff",
+        "dtype": dtype,
+        "count": 1,
+        "width": grid.width,
+        "height": grid.height,
+        "crs": CRS.from_wkt(grid.crs_wkt),
+        "transform": grid.transform,
+        "nodata": nodata,
+        "tiled": True,
+        "blockxsize": 512,
+        "blockysize": 512,
+        "compress": "deflate",
+        "BIGTIFF": "IF_SAFER",
+    }
+
+
+def _write_baseline_month(
+    calendar_month: str,
+    source_paths: list[Path],
+    grid: GridSpec,
+) -> None:
+    outputs = {
+        "mean": (baseline_path(calendar_month), "int16", grid.nodata),
+        "n": (_baseline_stat_path(calendar_month, "n"), "uint8", None),
+        "mad": (_baseline_stat_path(calendar_month, "mad"), "int16", grid.nodata),
+        "p75": (_baseline_stat_path(calendar_month, "p75"), "int16", grid.nodata),
+    }
+    temporary_paths = {
+        name: path.with_suffix(path.suffix + ".tmp")
+        for name, (path, _dtype, _nodata) in outputs.items()
+    }
+    for path, _dtype, _nodata in outputs.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+
     try:
-        with rasterio.open(
-            temporary_path,
-            "w",
-            driver="GTiff",
-            dtype="int16",
-            count=1,
-            width=grid.width,
-            height=grid.height,
-            crs=CRS.from_wkt(grid.crs_wkt),
-            transform=grid.transform,
-            nodata=grid.nodata,
-            tiled=True,
-            blockxsize=512,
-            blockysize=512,
-            compress="deflate",
-            BIGTIFF="IF_SAFER",
-        ) as destination:
-            destination.write(values, 1)
-        os.replace(temporary_path, path)
+        with ExitStack() as stack:
+            sources = [stack.enter_context(rasterio.open(path)) for path in source_paths]
+            destinations = {
+                name: stack.enter_context(
+                    rasterio.open(
+                        temporary_paths[name],
+                        "w",
+                        **_baseline_profile(grid, dtype=dtype, nodata=nodata),
+                    )
+                )
+                for name, (_path, dtype, nodata) in outputs.items()
+            }
+
+            for row0 in range(0, grid.height, 1024):
+                rows = min(1024, grid.height - row0)
+                read_window = Window(0, row0, grid.width, rows)
+                stack_values = np.empty((len(sources), rows, grid.width), dtype=np.float32)
+                for index, source in enumerate(sources):
+                    stack_values[index] = source.read(1, window=read_window)
+                stack_values[stack_values == grid.nodata] = np.nan
+                counts = np.count_nonzero(~np.isnan(stack_values), axis=0).astype(np.uint8)
+
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", category=RuntimeWarning)
+                    mean = np.nanmean(stack_values, axis=0)
+                    median = np.nanmedian(stack_values, axis=0)
+                    p75 = np.nanpercentile(stack_values, 75, axis=0)
+                    np.subtract(stack_values, median, out=stack_values)
+                    np.abs(stack_values, out=stack_values)
+                    mad = np.nanmedian(stack_values, axis=0)
+
+                mean_output = np.full((rows, grid.width), grid.nodata, dtype=np.int16)
+                has_mean = counts > 0
+                mean_output[has_mean] = np.rint(mean[has_mean]).astype(np.int16)
+                dispersion_output = np.full((rows, grid.width), grid.nodata, dtype=np.int16)
+                p75_output = dispersion_output.copy()
+                has_dispersion = counts >= 2
+                dispersion_output[has_dispersion] = np.rint(mad[has_dispersion]).astype(np.int16)
+                p75_output[has_dispersion] = np.rint(p75[has_dispersion]).astype(np.int16)
+
+                destinations["mean"].write(mean_output, 1, window=read_window)
+                destinations["n"].write(counts, 1, window=read_window)
+                destinations["mad"].write(dispersion_output, 1, window=read_window)
+                destinations["p75"].write(p75_output, 1, window=read_window)
+
+        for name, (path, _dtype, _nodata) in outputs.items():
+            os.replace(temporary_paths[name], path)
     except Exception:
-        temporary_path.unlink(missing_ok=True)
+        for temporary_path in temporary_paths.values():
+            temporary_path.unlink(missing_ok=True)
         raise
 
 
 def build_baseline(grid: GridSpec) -> None:
-    """Build one valid-pixel mean baseline for each calendar month."""
-    shape = (grid.height, grid.width)
+    """Build valid-pixel baseline statistics for each calendar month."""
     for month_number in range(1, 13):
         calendar_month = f"{month_number:02d}"
-        running_sum = np.zeros(shape, dtype=np.float32)
-        running_count = np.zeros(shape, dtype=np.uint8)
-        source_count = 0
+        source_paths = []
 
         for year in BASELINE_YEARS:
             month = f"{year}-{calendar_month}"
@@ -83,34 +225,22 @@ def build_baseline(grid: GridSpec) -> None:
             if not path.exists():
                 print(f"baseline {calendar_month}: no composite for {month}, skipping")
                 continue
+            source_paths.append(path)
 
-            with rasterio.open(path) as source:
-                composite = source.read(1).astype(np.int16, copy=False)
-            valid = composite != grid.nodata
-            running_sum[valid] += composite[valid]
-            running_count[valid] += 1
-            source_count += 1
-            del composite, valid
-
-        if source_count == 0:
+        if not source_paths:
             raise ValueError(
                 f"Cannot build baseline for calendar month {calendar_month}: "
                 f"no composites found for baseline years {BASELINE_YEARS[0]}-"
                 f"{BASELINE_YEARS[-1]}"
             )
-
-        baseline = np.full(shape, grid.nodata, dtype=np.int16)
-        has_sources = running_count > 0
-        baseline[has_sources] = np.rint(
-            running_sum[has_sources] / running_count[has_sources]
-        ).astype(np.int16)
-        _write_baseline(baseline_path(calendar_month), baseline, grid)
+        _write_baseline_month(calendar_month, source_paths, grid)
 
 
 def _load_checkpoint(
     path: Path,
     *,
     grid_id: str,
+    detector_id: str,
     months_list: list[str],
     strip_rows: int,
     masked: bool,
@@ -127,6 +257,7 @@ def _load_checkpoint(
     metadata_matches = (
         isinstance(payload, dict)
         and payload.get("grid_id") == grid_id
+        and payload.get("detector_id") == detector_id
         and payload.get("months") == months_list
         and payload.get("strip_rows") == strip_rows
         and payload.get("masked") is masked
@@ -164,6 +295,7 @@ def _write_checkpoint(
     path: Path,
     *,
     grid_id: str,
+    detector_id: str,
     months_list: list[str],
     strip_rows: int,
     masked: bool,
@@ -179,6 +311,7 @@ def _write_checkpoint(
             json.dump(
                 {
                     "grid_id": grid_id,
+                    "detector_id": detector_id,
                     "months": months_list,
                     "strip_rows": strip_rows,
                     "masked": masked,
@@ -303,6 +436,127 @@ def _attribution_payload(
     }
 
 
+@dataclass
+class _StripState:
+    nodata: int
+    converted: np.ndarray
+    first_below: np.ndarray
+    converted_month: np.ndarray
+    streak: np.ndarray | None = None
+    fill: render.FillState | None = None
+    persist_mask: np.ndarray | None = None
+    persist_count: np.ndarray | None = None
+
+
+def _update_v1(
+    state: _StripState,
+    composite: np.ndarray,
+    baseline: np.ndarray,
+    month_index: int,
+    params: DetectorParams,
+) -> None:
+    """Apply the original consecutive-filled-month detector to one strip month."""
+    assert state.fill is not None
+    assert state.streak is not None
+
+    state.fill.update(composite)
+    no_evidence = ~state.fill.valid | (baseline == state.nodata)
+    below = ~no_evidence & (state.fill.filled < (baseline - params.threshold_abs))
+    not_below = ~no_evidence & ~below
+
+    state.first_below[below & (state.streak == 0)] = month_index
+    np.add(state.streak, 1, out=state.streak, where=below)
+    np.minimum(state.streak, params.persistence_n, out=state.streak)
+    state.streak[not_below] = 0
+    state.first_below[not_below] = 0
+    newly_converted = ~state.converted & (state.streak >= params.persistence_m)
+    state.converted_month[newly_converted] = state.first_below[newly_converted]
+    state.converted |= newly_converted
+
+
+def _update_v2(
+    state: _StripState,
+    composite: np.ndarray,
+    stat_strips: dict[str, np.ndarray],
+    month: str,
+    month_index: int,
+    params: DetectorParams,
+) -> None:
+    """Apply the robust observed-month detector to one strip month."""
+    assert state.persist_mask is not None
+    assert state.persist_count is not None
+
+    observed = composite != state.nodata
+    mean_strip = stat_strips["mean"]
+    n_strip = stat_strips["n"]
+    if params.baseline_stat == "p75":
+        base = stat_strips["p75"]
+        base_is_nodata = base == state.nodata
+    elif params.baseline_stat == "loyo":
+        base = mean_strip.astype(float)
+        base_is_nodata = mean_strip == state.nodata
+        if month[:4] in BASELINE_YEARS:
+            use_loyo = observed & (n_strip >= 2) & ~base_is_nodata
+            base[use_loyo] = (
+                mean_strip[use_loyo].astype(float) * n_strip[use_loyo] - composite[use_loyo]
+            ) / (n_strip[use_loyo] - 1)
+    else:
+        base = mean_strip
+        base_is_nodata = base == state.nodata
+
+    mad_strip = stat_strips["mad"]
+    mad_effective = np.where(mad_strip == state.nodata, 0, mad_strip).astype(float)
+    threshold = np.maximum(float(params.threshold_abs), params.mad_k * mad_effective)
+    composite_float = composite.astype(float)
+    below = observed & ((base - composite_float) > threshold)
+    if params.fraction > 0:
+        below &= composite_float < params.fraction * base
+    no_evidence = ~observed | base_is_nodata
+    below &= ~no_evidence
+
+    shifted = ((state.persist_mask << 1) | below.astype(np.uint16)) & (
+        (1 << params.persistence_n) - 1
+    )
+    state.persist_mask[observed] = shifted[observed]
+    np.add(state.persist_count, 1, out=state.persist_count, where=observed)
+    np.minimum(state.persist_count, params.persistence_n, out=state.persist_count)
+    below_count = _POPCOUNT_TABLE[state.persist_mask]
+
+    # Attribution tracks the first surviving below observation in the current
+    # persistence window, rather than reconstructing every observed-month index.
+    state.first_below[below & (state.first_below == 0)] = month_index
+    clear_first = observed & ~below & (below_count == 0)
+    state.first_below[clear_first] = 0
+
+    newly_converted = (
+        ~state.converted
+        & (state.persist_count >= params.persistence_n)
+        & (below_count >= params.persistence_m)
+    )
+    state.converted_month[newly_converted] = state.first_below[newly_converted]
+    state.converted |= newly_converted
+
+
+def _read_baseline_strips(
+    calendar_month: str,
+    read_window: Window,
+    params: DetectorParams,
+) -> dict[str, np.ndarray]:
+    paths = {"mean": baseline_path(calendar_month)}
+    if params.version == "v2":
+        paths["n"] = _baseline_stat_path(calendar_month, "n")
+        paths["mad"] = _baseline_stat_path(calendar_month, "mad")
+        if params.baseline_stat == "p75":
+            paths["p75"] = _baseline_stat_path(calendar_month, "p75")
+
+    stat_strips = {}
+    for name, path in paths.items():
+        with rasterio.open(path) as source:
+            dtype = np.uint8 if name == "n" else np.int16
+            stat_strips[name] = source.read(1, window=read_window).astype(dtype, copy=False)
+    return stat_strips
+
+
 def compute_counter(
     months_list: list[str],
     grid: GridSpec,
@@ -313,8 +567,10 @@ def compute_counter(
     window: Window | None = None,
     output_dir: Path | None = None,
     resume: bool = True,
+    detector: DetectorParams | None = None,
 ) -> CounterOutputs:
     """Write cumulative detection and first-decline attribution time series."""
+    detector = DetectorParams() if detector is None else detector
     if type(strip_rows) is not int or strip_rows <= 0 or strip_rows % STRIP_ALIGNMENT != 0:
         raise ValueError(
             f"strip_rows={strip_rows!r} must be a positive multiple of "
@@ -324,6 +580,7 @@ def compute_counter(
     if len(months_list) > np.iinfo(np.uint16).max:
         raise ValueError("months_list is too long for uint16 attribution indices")
 
+    detector_id = detector.detector_id()
     replay_window, checkpoint_window = _validated_window(window, grid)
     effective_mask = _resolve_land_mask(
         grid,
@@ -333,6 +590,7 @@ def compute_counter(
         is_windowed=window is not None,
     )
     masked = effective_mask is not None
+    print(f"counter: detector={detector_id} params={detector}")
 
     missing_baselines = [
         calendar_month
@@ -344,6 +602,21 @@ def compute_counter(
             "Missing baseline calendar month(s) "
             f"{', '.join(missing_baselines)}; run `timelapse baseline` first"
         )
+    if detector.version == "v2":
+        required_suffixes = ["n", "mad"]
+        if detector.baseline_stat == "p75":
+            required_suffixes.append("p75")
+        missing_stats = [
+            _baseline_stat_path(calendar_month, suffix).name
+            for calendar_month in (f"{month_number:02d}" for month_number in range(1, 13))
+            for suffix in required_suffixes
+            if not _baseline_stat_path(calendar_month, suffix).exists()
+        ]
+        if missing_stats:
+            raise ValueError(
+                "Missing baseline statistic file(s) "
+                f"{', '.join(missing_stats)}; run `timelapse baseline` first"
+            )
 
     composite_paths: list[Path | None] = []
     for month in months_list:
@@ -362,7 +635,10 @@ def compute_counter(
     converted_pixels = dict.fromkeys(months_list, 0)
     attributed_pixels = dict.fromkeys(months_list, 0)
     next_strip = 0
+    output_dir_is_default = output_dir is None
     output_dir = config.TIMELAPSE_ROOT if output_dir is None else output_dir
+    if detector_id != "v1" and output_dir_is_default:
+        output_dir = output_dir / detector_id
     checkpoint_path = output_dir / "counter.partial.json"
     if not resume:
         checkpoint_path.unlink(missing_ok=True)
@@ -370,6 +646,7 @@ def compute_counter(
         checkpoint = _load_checkpoint(
             checkpoint_path,
             grid_id=grid.grid_id,
+            detector_id=detector_id,
             months_list=months_list,
             strip_rows=strip_rows,
             masked=masked,
@@ -385,12 +662,19 @@ def compute_counter(
         rows = min(strip_rows, window_height - relative_row0)
         read_window = Window(window_col_off, row0, window_width, rows)
         shape = (rows, window_width)
-        streak = np.zeros(shape, dtype=np.uint8)
-        converted = np.zeros(shape, dtype=bool)
-        first_below = np.zeros(shape, dtype=np.uint16)
-        converted_month = np.zeros(shape, dtype=np.uint16)
-        fill = render.FillState(grid, shape=shape)
-        baseline_cache: dict[str, np.ndarray] = {}
+        state = _StripState(
+            nodata=grid.nodata,
+            converted=np.zeros(shape, dtype=bool),
+            first_below=np.zeros(shape, dtype=np.uint16),
+            converted_month=np.zeros(shape, dtype=np.uint16),
+        )
+        if detector.version == "v2":
+            state.persist_mask = np.zeros(shape, dtype=np.uint16)
+            state.persist_count = np.zeros(shape, dtype=np.uint8)
+        else:
+            state.streak = np.zeros(shape, dtype=np.uint8)
+            state.fill = render.FillState(grid, shape=shape)
+        baseline_cache: dict[str, dict[str, np.ndarray]] = {}
         mask_strip = (
             None if effective_mask is None else effective_mask[relative_row0 : relative_row0 + rows]
         )
@@ -405,40 +689,25 @@ def compute_counter(
 
             with rasterio.open(composite_path) as source:
                 composite = source.read(1, window=read_window).astype(np.int16, copy=False)
-            fill.update(composite)
-            del composite
 
             calendar_month = month[-2:]
             if calendar_month not in baseline_cache:
-                with rasterio.open(baseline_path(calendar_month)) as source:
-                    baseline_cache[calendar_month] = source.read(1, window=read_window).astype(
-                        np.int16, copy=False
-                    )
-            baseline = baseline_cache[calendar_month]
+                baseline_cache[calendar_month] = _read_baseline_strips(
+                    calendar_month, read_window, detector
+                )
+            stat_strips = baseline_cache[calendar_month]
 
-            # Every pixel is in exactly one state: no current evidence, confidently
-            # below its baseline, or confidently not below its baseline.
-            no_evidence = ~fill.valid | (baseline == grid.nodata)
-            if mask_strip is not None:
-                no_evidence |= ~mask_strip
-            below = ~no_evidence & (fill.filled < (baseline - THRESHOLD_EVI))
-            not_below = ~no_evidence & ~below
-
-            first_below[below & (streak == 0)] = month_index
-            np.add(streak, 1, out=streak, where=below)
-            np.minimum(streak, PERSISTENCE_MONTHS, out=streak)
-            streak[not_below] = 0
-            first_below[not_below] = 0
-            newly_converted = ~converted & (streak >= PERSISTENCE_MONTHS)
-            converted_month[newly_converted] = first_below[newly_converted]
-            converted |= newly_converted
-            counted_pixels = converted if mask_strip is None else converted & mask_strip
+            if detector.version == "v2":
+                _update_v2(state, composite, stat_strips, month, month_index, detector)
+            else:
+                _update_v1(state, composite, stat_strips["mean"], month_index, detector)
+            counted_pixels = state.converted if mask_strip is None else state.converted & mask_strip
             converted_pixels[month] += int(np.count_nonzero(counted_pixels))
-            del no_evidence, below, not_below
+            del composite
 
-        counted_pixels = converted if mask_strip is None else converted & mask_strip
+        counted_pixels = state.converted if mask_strip is None else state.converted & mask_strip
         attribution_counts = np.bincount(
-            converted_month[counted_pixels], minlength=len(months_list) + 1
+            state.converted_month[counted_pixels], minlength=len(months_list) + 1
         )
         for month_index, month in enumerate(months_list, start=1):
             attributed_pixels[month] += int(attribution_counts[month_index])
@@ -446,6 +715,7 @@ def compute_counter(
         _write_checkpoint(
             checkpoint_path,
             grid_id=grid.grid_id,
+            detector_id=detector_id,
             months_list=months_list,
             strip_rows=strip_rows,
             masked=masked,

@@ -35,8 +35,9 @@ def grid():
     )
 
 
-def _write_raster(path, grid, values):
+def _write_raster(path, grid, values, *, dtype="int16"):
     path.parent.mkdir(parents=True, exist_ok=True)
+    nodata = grid.nodata if dtype == "int16" else None
     with rasterio.open(
         path,
         "w",
@@ -44,12 +45,12 @@ def _write_raster(path, grid, values):
         width=grid.width,
         height=grid.height,
         count=1,
-        dtype="int16",
-        nodata=grid.nodata,
+        dtype=dtype,
+        nodata=nodata,
         crs=grid.crs_wkt,
         transform=grid.transform,
     ) as destination:
-        destination.write(values.astype(np.int16), 1)
+        destination.write(values.astype(dtype), 1)
     return path
 
 
@@ -57,13 +58,31 @@ def _constant_values(grid, value):
     return np.full((grid.height, grid.width), value, dtype=np.int16)
 
 
-def _write_counter_baselines(grid, value=5000):
+def _write_counter_baselines(grid, value=5000, *, with_stats=False):
     for month_number in range(1, 13):
+        calendar_month = f"{month_number:02d}"
         _write_raster(
-            counter.baseline_path(f"{month_number:02d}"),
+            counter.baseline_path(calendar_month),
             grid,
             _constant_values(grid, value),
         )
+        if with_stats:
+            _write_raster(
+                counter._baseline_stat_path(calendar_month, "n"),
+                grid,
+                _constant_values(grid, 5),
+                dtype="uint8",
+            )
+            _write_raster(
+                counter._baseline_stat_path(calendar_month, "mad"),
+                grid,
+                _constant_values(grid, 0),
+            )
+            _write_raster(
+                counter._baseline_stat_path(calendar_month, "p75"),
+                grid,
+                _constant_values(grid, value),
+            )
 
 
 def _write_composite(grid, month, values):
@@ -80,8 +99,8 @@ def _counter_values(outputs):
         return json.load(source)["values"]
 
 
-def _write_strip_counter_scenario(grid):
-    _write_counter_baselines(grid)
+def _write_strip_counter_scenario(grid, *, with_stats=False):
+    _write_counter_baselines(grid, with_stats=with_stats)
     may_baseline = _constant_values(grid, 5000)
     may_baseline[2, 0] = grid.nodata
     _write_raster(counter.baseline_path("05"), grid, may_baseline)
@@ -152,6 +171,8 @@ def test_build_baseline_averages_only_valid_pixels(grid):
         values = _constant_values(grid, index * 1000)
         if year == "2000":
             values[0, 0] = grid.nodata
+        if year != "2000":
+            values[0, 2] = grid.nodata
         values[0, 1] = grid.nodata
         _write_composite(grid, f"{year}-01", values)
 
@@ -164,6 +185,33 @@ def test_build_baseline_averages_only_valid_pixels(grid):
     assert baseline[1, 1] == 3000
     assert baseline[0, 0] == 3500
     assert baseline[0, 1] == grid.nodata
+    assert baseline[0, 2] == 1000
+
+    with rasterio.open(counter._baseline_stat_path("01", "n")) as source:
+        contributing_years = source.read(1)
+        assert source.dtypes == ("uint8",)
+        assert source.nodata is None
+    with rasterio.open(counter._baseline_stat_path("01", "mad")) as source:
+        mad = source.read(1)
+        assert source.dtypes == ("int16",)
+        assert source.nodata == grid.nodata
+    with rasterio.open(counter._baseline_stat_path("01", "p75")) as source:
+        p75 = source.read(1)
+        assert source.dtypes == ("int16",)
+        assert source.nodata == grid.nodata
+
+    assert contributing_years[1, 1] == 5
+    assert mad[1, 1] == 1000
+    assert p75[1, 1] == 4000
+    assert contributing_years[0, 0] == 4
+    assert mad[0, 0] == 1000
+    assert p75[0, 0] == 4250
+    assert contributing_years[0, 1] == 0
+    assert mad[0, 1] == grid.nodata
+    assert p75[0, 1] == grid.nodata
+    assert contributing_years[0, 2] == 1
+    assert mad[0, 2] == grid.nodata
+    assert p75[0, 2] == grid.nodata
 
 
 def test_build_baseline_skips_missing_year_and_uses_available_sources(grid, capsys):
@@ -214,6 +262,200 @@ def test_counter_recovery_resets_streak(grid):
 
     assert values["2020-09"] == 0.0
     assert values["2020-10"] == 0.1
+
+
+def test_v2_six_of_six_matches_v1_when_every_month_is_observed(grid, tmp_path):
+    _write_counter_baselines(grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-08")
+    for month_index, month in enumerate(requested_months):
+        values = _constant_values(grid, 5000)
+        values[0, 0] = 3000
+        if month_index >= 2:
+            values[0, 1] = 3000
+        _write_composite(grid, month, values)
+
+    v1_values = _counter_values(
+        counter.compute_counter(requested_months, grid, output_dir=tmp_path / "v1")
+    )
+    v2_values = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            output_dir=tmp_path / "v2",
+            detector=counter.DetectorParams(
+                version="v2",
+                mad_k=0,
+                fraction=0,
+                persistence_m=6,
+                persistence_n=6,
+            ),
+        )
+    )
+
+    assert v2_values == v1_values
+
+
+def test_v2_persistence_advances_only_on_observed_months(grid, tmp_path):
+    _write_counter_baselines(grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-07")
+    for month in requested_months:
+        values = _constant_values(grid, 5000)
+        values[0, 0] = grid.nodata if month == "2020-04" else 3000
+        _write_composite(grid, month, values)
+
+    v1_values = _counter_values(
+        counter.compute_counter(requested_months, grid, output_dir=tmp_path / "v1")
+    )
+    v2_values = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            output_dir=tmp_path / "v2",
+            detector=counter.DetectorParams(version="v2", mad_k=0, fraction=0),
+        )
+    )
+
+    assert v1_values["2020-06"] == 0.1
+    assert v2_values["2020-06"] == 0.0
+    assert v2_values["2020-07"] == 0.1
+
+
+def test_v2_m_of_n_persistence_counts_below_observations(grid, tmp_path):
+    _write_counter_baselines(grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-06")
+    below_months = {"2020-01", "2020-02", "2020-04", "2020-06"}
+    for month in requested_months:
+        values = _constant_values(grid, 5000)
+        if month in below_months:
+            values[0, 0] = 3000
+        _write_composite(grid, month, values)
+
+    four_of_six = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            output_dir=tmp_path / "four-of-six",
+            detector=counter.DetectorParams(
+                version="v2",
+                mad_k=0,
+                fraction=0,
+                persistence_m=4,
+                persistence_n=6,
+            ),
+        )
+    )
+    five_of_six = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            output_dir=tmp_path / "five-of-six",
+            detector=counter.DetectorParams(
+                version="v2",
+                mad_k=0,
+                fraction=0,
+                persistence_m=5,
+                persistence_n=6,
+            ),
+        )
+    )
+
+    assert four_of_six["2020-05"] == 0.0
+    assert four_of_six["2020-06"] == 0.1
+    assert five_of_six["2020-06"] == 0.0
+
+
+def test_v2_loyo_excludes_judged_baseline_year_only(grid, tmp_path):
+    _write_counter_baselines(grid, value=4600, with_stats=True)
+    baseline_year_months = months.month_range("2002-01", "2002-06")
+    later_months = months.month_range("2020-01", "2020-06")
+    for month in [*baseline_year_months, *later_months]:
+        values = _constant_values(grid, 5000)
+        values[0, 0] = 3000
+        _write_composite(grid, month, values)
+
+    mean_params = counter.DetectorParams(version="v2", threshold_abs=1700, mad_k=0, fraction=0)
+    loyo_params = counter.DetectorParams(
+        version="v2", baseline_stat="loyo", threshold_abs=1700, mad_k=0, fraction=0
+    )
+    mean_baseline_year = _counter_values(
+        counter.compute_counter(
+            baseline_year_months,
+            grid,
+            output_dir=tmp_path / "mean-baseline-year",
+            detector=mean_params,
+        )
+    )
+    loyo_baseline_year = _counter_values(
+        counter.compute_counter(
+            baseline_year_months,
+            grid,
+            output_dir=tmp_path / "loyo-baseline-year",
+            detector=loyo_params,
+        )
+    )
+    mean_later_year = _counter_values(
+        counter.compute_counter(
+            later_months,
+            grid,
+            output_dir=tmp_path / "mean-later-year",
+            detector=mean_params,
+        )
+    )
+    loyo_later_year = _counter_values(
+        counter.compute_counter(
+            later_months,
+            grid,
+            output_dir=tmp_path / "loyo-later-year",
+            detector=loyo_params,
+        )
+    )
+
+    assert mean_baseline_year["2002-06"] == 0.0
+    assert loyo_baseline_year["2002-06"] == 0.1
+    assert loyo_later_year == mean_later_year
+    assert loyo_later_year["2020-06"] == 0.0
+
+
+def test_v2_p75_baseline_can_flag_when_mean_does_not(grid, tmp_path):
+    baseline_values = [1000, 5000, 5000, 5000, 5000]
+    for year, value in zip(counter.BASELINE_YEARS, baseline_values, strict=True):
+        for month_number in range(1, 13):
+            _write_composite(
+                grid,
+                f"{year}-{month_number:02d}",
+                _constant_values(grid, value),
+            )
+    counter.build_baseline(grid)
+
+    requested_months = months.month_range("2020-01", "2020-06")
+    for month in requested_months:
+        _write_composite(grid, month, _constant_values(grid, 3300))
+
+    mean_values = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            output_dir=tmp_path / "mean",
+            detector=counter.DetectorParams(version="v2", threshold_abs=1000, mad_k=0, fraction=0),
+        )
+    )
+    p75_values = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            output_dir=tmp_path / "p75",
+            detector=counter.DetectorParams(
+                version="v2",
+                baseline_stat="p75",
+                threshold_abs=1000,
+                mad_k=0,
+                fraction=0,
+            ),
+        )
+    )
+
+    assert mean_values["2020-06"] == 0.0
+    assert p75_values["2020-06"] == 75.0
 
 
 def test_counter_holds_streak_for_missing_composite_and_nodata_baseline(grid):
@@ -343,6 +585,58 @@ def test_counter_resumes_after_completed_strip(grid, monkeypatch):
 
     assert resumed == uninterrupted
     assert not checkpoint_path.exists()
+
+
+def test_counter_discards_checkpoint_from_different_detector(grid, monkeypatch, tmp_path, capsys):
+    requested_months = _write_strip_counter_scenario(grid, with_stats=True)
+    monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 2)
+    v2_detector = counter.DetectorParams(version="v2", mad_k=0, fraction=0)
+    expected = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=4,
+            output_dir=tmp_path / "expected",
+            resume=False,
+            detector=v2_detector,
+        )
+    )
+
+    write_checkpoint = counter._write_checkpoint
+
+    def interrupt_before_second_checkpoint(path, **checkpoint):
+        if checkpoint["next_strip"] == 2:
+            raise RuntimeError("simulated interruption")
+        write_checkpoint(path, **checkpoint)
+
+    output_dir = tmp_path / "replay"
+    monkeypatch.setattr(counter, "_write_checkpoint", interrupt_before_second_checkpoint)
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=4,
+            output_dir=output_dir,
+            resume=False,
+        )
+
+    checkpoint_path = output_dir / "counter.partial.json"
+    assert _load_json(checkpoint_path)["detector_id"] == "v1"
+    capsys.readouterr()
+
+    monkeypatch.setattr(counter, "_write_checkpoint", write_checkpoint)
+    actual = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            strip_rows=4,
+            output_dir=output_dir,
+            detector=v2_detector,
+        )
+    )
+
+    assert actual == expected
+    assert "does not match this replay; discarding it" in capsys.readouterr().out
 
 
 def test_counter_land_mask_restricts_tally(grid):
@@ -484,6 +778,72 @@ def test_full_run_discards_window_checkpoint(grid, monkeypatch, capsys):
     assert "does not match this replay; discarding it" in capsys.readouterr().out
 
 
+def test_detector_params_from_json_coerces_every_supported_field():
+    params = counter.DetectorParams.from_json(
+        json.dumps(
+            {
+                "version": "v2",
+                "baseline_stat": "p75",
+                "threshold_abs": "1600",
+                "mad_k": "2.5",
+                "fraction": "0.7",
+                "persistence_m": "4",
+                "persistence_n": "8",
+                "demean_block_px": "32",
+                "recovery_months": "3",
+                "recovery_m": "2",
+            }
+        )
+    )
+
+    assert params == counter.DetectorParams(
+        version="v2",
+        baseline_stat="p75",
+        threshold_abs=1600,
+        mad_k=2.5,
+        fraction=0.7,
+        persistence_m=4,
+        persistence_n=8,
+        demean_block_px=32,
+        recovery_months=3,
+        recovery_m=2,
+    )
+
+
+def test_detector_params_from_json_rejects_unknown_keys_and_bool_ints():
+    with pytest.raises(ValueError, match="unknown detector parameter 'surprise'"):
+        counter.DetectorParams.from_json('{"surprise": 1}')
+    with pytest.raises(ValueError, match="persistence_m.*bool"):
+        counter.DetectorParams.from_json('{"persistence_m": true}')
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"version": "v3"},
+        {"baseline_stat": "bogus"},
+        {"persistence_n": 17},
+        {"persistence_m": 7, "persistence_n": 6},
+    ],
+)
+def test_detector_params_validates_configuration(kwargs):
+    with pytest.raises(ValueError):
+        counter.DetectorParams(**kwargs)
+
+
+def test_detector_id_is_canonical_for_default_v1_and_stable_for_variants():
+    assert counter.DetectorParams().detector_id() == "v1"
+    assert counter.DetectorParams(baseline_stat="p75").detector_id() == "v1"
+
+    threshold_variant = counter.DetectorParams(threshold_abs=1600)
+    threshold_id = threshold_variant.detector_id()
+    assert threshold_id != "v1"
+    assert len(threshold_id) == 12
+    assert set(threshold_id) <= set("0123456789abcdef")
+    assert threshold_variant.detector_id() == threshold_id
+    assert counter.DetectorParams(threshold_abs=1700).detector_id() != threshold_id
+
+
 def test_pixel_area_km2_uses_grid_transform(grid):
     transformed_grid = GridSpec(
         grid_id=grid.grid_id,
@@ -515,6 +875,54 @@ def test_cli_baseline_dispatches_with_loaded_grid(grid, monkeypatch):
     assert calls == [grid]
 
 
+def test_cli_counter_parses_detector_and_params():
+    args = _parse(
+        "counter",
+        "--from",
+        "2020-01",
+        "--to",
+        "2020-01",
+        "--detector",
+        "v2",
+        "--params",
+        '{"mad_k": 2}',
+    )
+
+    assert args.detector == "v2"
+    assert args.params == '{"mad_k": 2}'
+
+
+def test_cli_counter_dispatches_v2_detector_params(grid, monkeypatch, tmp_path):
+    calls = []
+    outputs = counter.CounterOutputs(
+        counter_json=tmp_path / "counter.json",
+        attribution_json=tmp_path / "counter_attribution.json",
+    )
+    monkeypatch.setattr(cli.grid, "load_grid", lambda: grid)
+    monkeypatch.setattr(
+        cli.counter,
+        "compute_counter",
+        lambda _months, _grid, **kwargs: calls.append(kwargs) or outputs,
+    )
+
+    result = cli.handle(
+        _parse(
+            "counter",
+            "--from",
+            "2020-01",
+            "--to",
+            "2020-01",
+            "--detector",
+            "v2",
+            "--params",
+            '{"mad_k": 2}',
+        )
+    )
+
+    assert result == 0
+    assert calls[0]["detector"] == counter.DetectorParams(version="v2", mad_k=2.0)
+
+
 def test_cli_counter_dispatches_range_and_prints_output(grid, monkeypatch, tmp_path, capsys):
     calls = []
     outputs = counter.CounterOutputs(
@@ -544,6 +952,7 @@ def test_cli_counter_dispatches_range_and_prints_output(grid, monkeypatch, tmp_p
                 "window": None,
                 "output_dir": None,
                 "resume": True,
+                "detector": counter.DetectorParams(),
             },
         )
     ]
@@ -609,6 +1018,7 @@ def test_cli_counter_passes_window_mask_and_replay_flags(grid, monkeypatch, tmp_
                 "window": replay_window,
                 "output_dir": config.TIMELAPSE_ROOT / "windows" / "xx",
                 "resume": False,
+                "detector": counter.DetectorParams(),
             },
         )
     ]

@@ -70,6 +70,8 @@ def register(subparsers) -> None:
     counter_parser.add_argument("--no-mask", action="store_true")
     counter_parser.add_argument("--strip-rows", type=int, default=1024)
     counter_parser.add_argument("--no-resume", action="store_true")
+    counter_parser.add_argument("--detector", choices=("v1", "v2"), default="v1")
+    counter_parser.add_argument("--params", default=None)
 
     render_parser = commands.add_parser("render", help="render frames for a month range")
     _add_range_arguments(render_parser, required=True)
@@ -281,6 +283,11 @@ def handle(args: argparse.Namespace) -> int:
         elif args.timelapse_command == "counter":
             from agro_predictor.timelapse import counter, grid
 
+            user_params = json.loads(args.params) if args.params else {}
+            # A version supplied in --params intentionally overrides --detector.
+            detector = counter.DetectorParams.from_json(
+                json.dumps({"version": args.detector, **user_params})
+            )
             national_grid = grid.load_grid()
             replay_window = None
             land_mask = None
@@ -300,6 +307,7 @@ def handle(args: argparse.Namespace) -> int:
                 window=replay_window,
                 output_dir=output_dir,
                 resume=not args.no_resume,
+                detector=detector,
             )
             print(outputs.counter_json)
             print(outputs.attribution_json)
