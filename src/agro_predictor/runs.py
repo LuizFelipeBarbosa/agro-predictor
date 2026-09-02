@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,6 +80,58 @@ def _fallback_color(name: str) -> str:
     return _TAB10_COLORS[color_index]
 
 
+def legend_entries(labels: Sequence[str]) -> tuple[LegendEntry, ...]:
+    """Build the one-based legend for a sequence of class labels."""
+    legend = []
+    for code, name in enumerate(labels, start=1):
+        try:
+            entry = class_catalog.catalog_entry(name)
+        except KeyError:
+            display = name
+            color = _fallback_color(name)
+        else:
+            display = entry.display
+            color = entry.color
+        legend.append(LegendEntry(code=code, name=name, display=display, color=color))
+    return tuple(legend)
+
+
+def write_run_manifest(
+    run_dir: Path,
+    *,
+    labels: Sequence[str],
+    version: str,
+    start_date: str,
+    end_date: str,
+    bands: Sequence[str],
+    num_trees: int | None = None,
+    mtry: int | None = None,
+    rebalance: tuple[int, int] | None = None,
+    smooth_window_size: int | None = None,
+    smooth_neigh_fraction: float | None = None,
+    smooth_smoothness: float | None = None,
+    smooth_per_tile: bool = False,
+) -> Path:
+    """Write the classification run manifest and return its path."""
+    manifest_path = Path(run_dir) / "run_labels.json"
+    manifest = {
+        "labels": list(labels),
+        "version": version,
+        "start_date": start_date,
+        "end_date": end_date,
+        "bands": list(bands),
+        "num_trees": num_trees,
+        "mtry": mtry,
+        "rebalance": list(rebalance) if rebalance else None,
+        "smooth_window_size": smooth_window_size,
+        "smooth_neigh_fraction": smooth_neigh_fraction,
+        "smooth_smoothness": smooth_smoothness,
+        "smooth_per_tile": smooth_per_tile,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest_path
+
+
 def _load_metadata(run_dir: Path) -> tuple[dict, bytes]:
     labels_path = run_dir / "run_labels.json"
     try:
@@ -133,18 +186,6 @@ def load_manifest(run_dir: Path) -> RunManifest:
         )
     bands = tuple(bands_value) if bands_value is not None else None
 
-    legend = []
-    for code, name in enumerate(labels, start=1):
-        try:
-            entry = class_catalog.catalog_entry(name)
-        except KeyError:
-            display = name
-            color = _fallback_color(name)
-        else:
-            display = entry.display
-            color = entry.color
-        legend.append(LegendEntry(code=code, name=name, display=display, color=color))
-
     tif_paths = sorted(run_dir.glob("*.tif"), key=lambda path: path.name)
     rasters_by_kind: dict[str, list[ResultTif]] = {}
     for tif_path in tif_paths:
@@ -170,7 +211,7 @@ def load_manifest(run_dir: Path) -> RunManifest:
         start_date=metadata.get("start_date"),
         end_date=metadata.get("end_date"),
         bands=bands,
-        legend=tuple(legend),
+        legend=legend_entries(labels),
         rasters=rasters,
         mosaic=mosaic,
         manifest_hash=digest.hexdigest(),

@@ -16,7 +16,7 @@ from rasterio.coords import BoundingBox
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
 
-from agro_predictor import config
+from agro_predictor import config, runs
 
 PX = 231.65635826395825
 
@@ -150,11 +150,7 @@ def build_national_mosaic(
             skipped_states.append(uf)
             continue
 
-        with labels_path.open(encoding="utf-8") as src:
-            label_metadata = json.load(src)
-        labels = label_metadata.get("labels")
-        if not isinstance(labels, list):
-            raise TypeError(f"invalid labels in {labels_path}: expected a JSON list")
+        labels = [entry.name for entry in runs.load_manifest(run_dir).legend]
         lut = build_lut(labels, global_code, uf=uf, run_dir=run_dir)
 
         with rasterio.open(raster_path) as src:

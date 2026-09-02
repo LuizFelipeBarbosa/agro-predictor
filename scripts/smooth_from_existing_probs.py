@@ -22,6 +22,8 @@ import rasterio
 from rasterio.enums import Resampling
 from rasterio.windows import Window
 
+from agro_predictor import runs
+
 STATE_FILE = "smooth_recovery_state.json"
 STATE_VERSION = 2
 MIN_VALID_PIXEL_RATIO = 0.5
@@ -527,17 +529,21 @@ def _recover_run(args: argparse.Namespace, run_dir: Path) -> None:
     current_labels, _, _ = _model_info(artifacts.run_dir)
     if current_labels != artifacts.labels:
         raise RuntimeError("model labels changed while recovery was running")
-    manifest = {
-        "labels": list(artifacts.labels),
-        "version": artifacts.version,
-        "start_date": artifacts.start_date,
-        "end_date": artifacts.end_date,
-        "bands": list(artifacts.bands),
-        "num_trees": artifacts.num_trees,
-        "mtry": None,
-        "rebalance": None,
-    }
-    _write_json(artifacts.run_dir / "run_labels.json", manifest)
+    runs.write_run_manifest(
+        artifacts.run_dir,
+        labels=artifacts.labels,
+        version=artifacts.version,
+        start_date=artifacts.start_date,
+        end_date=artifacts.end_date,
+        bands=artifacts.bands,
+        num_trees=artifacts.num_trees,
+        mtry=None,
+        rebalance=None,
+        smooth_window_size=args.smooth_window_size,
+        smooth_neigh_fraction=args.smooth_neigh_fraction,
+        smooth_smoothness=args.smooth_smoothness,
+        smooth_per_tile=True,
+    )
     state["complete"] = True
     _write_json(state_path, state)
     print(f"Recovery complete: {artifacts.run_dir}")

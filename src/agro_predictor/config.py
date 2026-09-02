@@ -57,6 +57,12 @@ BDC_STAC_URL = "https://data.inpe.br/bdc/stac/v1"
 CROP_YEAR_START = "2023-09-14"
 CROP_YEAR_END = "2024-08-31"
 
+
+def crop_year_end(end_date: str) -> int:
+    """Return the crop-year end year from an ISO end date."""
+    return int(end_date[:4])
+
+
 # ~55 x 50 km over the Maracaju/Dourados soy belt, chosen so that soy,
 # pasture and cerrado all appear in a cheap smoke run.
 SMOKE_BBOX = {

@@ -120,7 +120,7 @@ def main() -> int:
 
         start = args.start or config.CROP_YEAR_START
         end = args.end or config.CROP_YEAR_END
-        crop_year_end = int(end[:4])
+        crop_year_end = config.crop_year_end(end)
         frame = sample_state(
             args.state,
             start,

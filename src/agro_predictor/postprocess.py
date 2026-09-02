@@ -12,6 +12,8 @@ from rasterio.enums import Resampling
 from rasterio.warp import reproject, transform_bounds
 from rasterio.windows import Window, from_bounds
 
+from agro_predictor import config, runs
+
 DEFAULT_MAX_DISTANCE_M = 2000.0
 BUILTUP_CODE = 24
 FOOTPRINT_YEAR = 2024
@@ -34,10 +36,8 @@ def constrain_urban(
         if not path.stem.endswith("_clipped") and "mosaic" not in path.name
     )
     labels = _load_labels(run_dir)
-    urban_code = next(
-        (code for code, name in enumerate(labels, start=1) if name == "Urban"),
-        None,
-    )
+    legend = runs.legend_entries(labels)
+    urban_code = next((entry.code for entry in legend if entry.name == "Urban"), None)
     if urban_code is None or not class_tiles:
         _write_stats(run_dir, stats)
         return stats
@@ -47,7 +47,7 @@ def constrain_urban(
         raise ValueError("max_distance_m must be non-negative")
 
     stats["urban_code"] = int(urban_code)
-    names_by_code = {code: name for code, name in enumerate(labels, start=1)}
+    names_by_code = {entry.code: entry.name for entry in legend}
 
     with ExitStack() as stack:
         builtup_source = None
@@ -154,17 +154,16 @@ def _load_labels(run_dir: Path) -> list[str]:
     labels_path = run_dir / "run_labels.json"
     if not labels_path.exists():
         return []
-    payload = json.loads(labels_path.read_text(encoding="utf-8"))
-    return [str(label) for label in payload["labels"]]
+    return [entry.name for entry in runs.load_manifest(run_dir).legend]
 
 
 def _load_end_year(run_dir: Path) -> int | None:
-    labels_path = Path(run_dir) / "run_labels.json"
+    run_dir = Path(run_dir)
+    labels_path = run_dir / "run_labels.json"
     if not labels_path.exists():
         return None
-    payload = json.loads(labels_path.read_text(encoding="utf-8"))
-    end_date = payload.get("end_date")
-    return int(end_date[:4]) if end_date is not None else None
+    end_date = runs.load_manifest(run_dir).end_date
+    return config.crop_year_end(end_date) if end_date is not None else None
 
 
 def _probability_path(class_path: Path) -> Path | None:

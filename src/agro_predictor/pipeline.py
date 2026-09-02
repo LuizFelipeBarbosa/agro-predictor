@@ -32,12 +32,13 @@ from pysits import (
     sits_validate,
 )
 
-from agro_predictor import areas, postprocess
+from agro_predictor import areas, postprocess, runs
 from agro_predictor import validation as validation_metrics
 from agro_predictor.config import (
     LABELS_CACHE_DIR,
     OUTPUT_ROOT,
     RunConfig,
+    crop_year_end,
     validate_human_labels_config,
 )
 from agro_predictor.experiment import (
@@ -486,26 +487,20 @@ def run(config: RunConfig) -> Path:
     )
 
     labels = [str(label) for label in sits_labels(class_map)]
-    (output_dir / "run_labels.json").write_text(
-        json.dumps(
-            {
-                "labels": labels,
-                "version": config.version,
-                "start_date": config.start_date,
-                "end_date": config.end_date,
-                "bands": list(config.bands),
-                "num_trees": config.num_trees,
-                "mtry": config.mtry,
-                "rebalance": list(config.rebalance) if config.rebalance else None,
-                "smooth_window_size": config.smooth_window_size,
-                "smooth_neigh_fraction": config.smooth_neigh_fraction,
-                "smooth_smoothness": config.smooth_smoothness,
-                "smooth_per_tile": config.smooth_per_tile,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    runs.write_run_manifest(
+        output_dir,
+        labels=labels,
+        version=config.version,
+        start_date=config.start_date,
+        end_date=config.end_date,
+        bands=config.bands,
+        num_trees=config.num_trees,
+        mtry=config.mtry,
+        rebalance=config.rebalance,
+        smooth_window_size=config.smooth_window_size,
+        smooth_neigh_fraction=config.smooth_neigh_fraction,
+        smooth_smoothness=config.smooth_smoothness,
+        smooth_per_tile=config.smooth_per_tile,
     )
     if config.use_labels and not labels_frame.empty:
         canonical_frame(labels_frame).to_csv(output_dir / "training_labels.csv", index=False)
@@ -522,10 +517,10 @@ def run(config: RunConfig) -> Path:
 
     if isinstance(config.roi, Path):
         try:
-            crop_year_end = int(config.end_date[:4])
+            footprint_year = crop_year_end(config.end_date)
             stats = postprocess.constrain_urban(
                 output_dir,
-                footprint_year=crop_year_end,
+                footprint_year=footprint_year,
             )
             print(f"Urban constraint: reclassified {stats['reclassified_pixels']} pixel(s)")
         except Exception:  # noqa: BLE001 — the classified map is already safe on disk
@@ -580,28 +575,19 @@ def export_review(run_name: str, version: str | None = None) -> Path:
     if not output_dir.is_dir():
         raise RuntimeError(f"no such run under output/: {run_name}")
 
-    legend_path = output_dir / "run_labels.json"
-    if not legend_path.exists():
-        raise RuntimeError("re-run the classification to record the legend (run_labels.json)")
-
     try:
-        legend = json.loads(legend_path.read_text(encoding="utf-8"))
-        labels = legend["labels"]
-        recorded_version = legend["version"]
-        if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
-            raise ValueError("labels must be a list of strings")
-        if not isinstance(recorded_version, str):
-            raise TypeError("version must be a string")
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        manifest = runs.load_manifest(output_dir)
+    except RuntimeError as error:
         raise RuntimeError(
-            f"invalid run_labels.json ({error}); re-run the classification to record the legend"
+            f"could not use run_labels.json ({error}); "
+            "re-run the classification to record the legend"
         ) from error
 
     if version is None:
-        version = recorded_version
+        version = manifest.version
     window = (
-        (legend["start_date"], legend["end_date"])
-        if "start_date" in legend and "end_date" in legend
+        (manifest.start_date, manifest.end_date)
+        if manifest.start_date is not None and manifest.end_date is not None
         else None
     )
 
@@ -612,7 +598,7 @@ def export_review(run_name: str, version: str | None = None) -> Path:
         if not canonical_frame(training_labels).equals(canonical_frame(current_labels)):
             print("Note: labels.csv has changed since this run was trained")
 
-    label_map = {str(index): label for index, label in enumerate(labels, start=1)}
+    label_map = {str(entry.code): entry.name for entry in manifest.legend}
     with tempfile.TemporaryDirectory() as scratch:
         scratch_dir = Path(scratch)
         class_dir = _symlink_result_tifs(output_dir, scratch_dir, "class")

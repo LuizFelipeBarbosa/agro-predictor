@@ -40,7 +40,9 @@ def _write_state(
     suffix = "" if version == 1 else f"-v{version}"
     run_dir = output_root / f"{uf.lower()}-{end_year - 1}-{end_year}{suffix}"
     run_dir.mkdir(parents=True)
-    (run_dir / "run_labels.json").write_text(json.dumps({"labels": labels}), encoding="utf-8")
+    (run_dir / "run_labels.json").write_text(
+        json.dumps({"labels": labels, "version": "v1"}), encoding="utf-8"
+    )
     transform = from_origin(LEFT + col_offset * PX, TOP - row_offset * PX, PX, PX)
     if raster_names is None:
         raster_names = (f"{run_dir.name}_class_mosaic_clipped.tif",)

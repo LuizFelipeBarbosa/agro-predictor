@@ -1,6 +1,7 @@
 """Area summaries and previews for classified rasters."""
 
 import json
+import sys
 import traceback
 from datetime import date
 from pathlib import Path
@@ -11,9 +12,8 @@ import pandas as pd
 import rasterio
 from rasterio.mask import mask
 
-from agro_predictor import config, roi
+from agro_predictor import config, roi, runs
 from agro_predictor.config import (
-    CANNED_CLASSES,
     CLASS_NAMES,
     IBGE_STATE_AREAS_KM2,
     class_style,
@@ -65,22 +65,23 @@ def load_run_legend(run_dir: Path) -> list[dict]:
     """Load the code-to-class legend recorded for a run."""
     labels_path = run_dir / "run_labels.json"
     if labels_path.exists():
-        labels = json.loads(labels_path.read_text(encoding="utf-8"))["labels"]
+        legend = runs.load_manifest(run_dir).legend
     else:
-        labels = sorted(CANNED_CLASSES)
-
-    legend = []
-    for code, name in enumerate(labels, start=1):
-        style = class_style(name)
-        legend.append(
-            {
-                "code": code,
-                "name": name,
-                "display": style.display,
-                "color": style.color,
-            }
+        print(
+            f"warning: no run manifest found at {labels_path}; using canned classes as fallback",
+            file=sys.stderr,
         )
-    return legend
+        legend = runs.legend_entries(sorted(config.CANNED_CLASSES))
+
+    return [
+        {
+            "code": entry.code,
+            "name": entry.name,
+            "display": entry.display,
+            "color": entry.color,
+        }
+        for entry in legend
+    ]
 
 
 def pixel_area_km2(transform) -> float:
