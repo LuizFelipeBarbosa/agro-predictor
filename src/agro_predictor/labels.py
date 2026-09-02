@@ -5,6 +5,7 @@ The labels extend training data and support review of model predictions.
 
 import hashlib
 import json
+import logging
 import re
 from datetime import date
 from pathlib import Path
@@ -14,6 +15,8 @@ import pandas as pd
 
 from agro_predictor import config, geo
 from agro_predictor.config import CANNED_CLASSES, LABELS_CSV_PATH
+
+log = logging.getLogger(__name__)
 
 LABELS_SCHEMA = ("longitude", "latitude", "start_date", "end_date", "label")
 PROVENANCE_COLUMNS = ("source", "note", "added_on")
@@ -116,7 +119,7 @@ def spatial_train_holdout_split(
     for label in sorted(label_counts):
         count = label_counts[label]
         if count < 5:
-            print(f"{label}: only {count} points (<5); keeping all in train")
+            log.warning(f"{label}: only {count} points (<5); keeping all in train")
             holdout_mask[labels == label] = False
 
     train_df = df.loc[~holdout_mask].reset_index(drop=True)
@@ -222,7 +225,7 @@ def _ensure_each_label_split(
             holdout_fraction,
             seed,
         )
-        print(
+        log.warning(
             f"spatial independence not achieved for {label}: all points in "
             f"{len(label_cells[label])} cell(s); using point-level split"
         )
@@ -279,7 +282,7 @@ def _apply_label_split_guards(
                 )
 
         if reason is not None:
-            print(
+            log.warning(
                 f"split guard violated for {label}: {train_count} train / "
                 f"{holdout_count} holdout ({reason}); using point-level split"
             )
@@ -313,7 +316,7 @@ def _apply_class_share_guard(
         if class_share <= max_class_share:
             continue
 
-        print(
+        log.warning(
             f"split guard violated for {label}: {label_holdout} of {total_holdout} "
             f"holdout points ({class_share:.2f} > {max_class_share:.2f}); using "
             "point-level split"
@@ -542,14 +545,14 @@ def summarize_labels(path: Path = LABELS_CSV_PATH) -> None:
     """Print a compact summary of label counts."""
     labels = load_labels(path)
     if labels.empty:
-        print(f"No labels yet: {path}")
+        log.info(f"No labels yet: {path}")
         return
 
-    print(f"Labels: {path}")
-    print(f"Total rows: {len(labels)}")
+    log.info(f"Labels: {path}")
+    log.info(f"Total rows: {len(labels)}")
     for label, count in labels["label"].value_counts().items():
         note = " (new class (not in canned training set))" if label not in CANNED_CLASSES else ""
-        print(f"{label}: {count}{note}")
+        log.info(f"{label}: {count}{note}")
 
 
 def canonical_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -616,7 +619,7 @@ def check_holdout_conflicts(train_csv: Path, holdout_csv: Path, cell_deg: float 
             "leakage -- remove the overlapping point(s) before validating."
         )
     if conflicts["shared_cells"] > 0:
-        print(
+        log.warning(
             "WARNING: holdout leakage risk detected\n"
             f"  {conflicts['shared_cells']} spatial cell(s) contain both train and "
             f"holdout points ({conflicts['shared_cell_points']} point(s) total).\n"

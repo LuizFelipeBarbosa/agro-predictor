@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import Mock
 
 import numpy as np
@@ -79,8 +80,9 @@ def sample_state_harness(monkeypatch):
 
 
 def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
-    monkeypatch, capsys, sample_state_harness
+    monkeypatch, caplog, sample_state_harness
 ):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     scanned, window_indices, _, old_source, new_source = sample_state_harness
     monkeypatch.setattr(
         mapbiomas,
@@ -108,12 +110,13 @@ def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
     assert window_indices[:2] == [0, 1]
     assert window_indices[2:] == [2, 3, 4]
     assert set(window_indices[:2]).isdisjoint(window_indices[2:])
-    assert "extra region (20.00, -10.00, 21.00, -9.00): 3 window(s)" in capsys.readouterr().out
+    assert "extra region (20.00, -10.00, 21.00, -9.00): 3 window(s)" in caplog.text
     old_source.close.assert_called_once_with()
     new_source.close.assert_called_once_with()
 
 
-def test_sample_state_without_extra_regions_scans_only_main_windows(capsys, sample_state_harness):
+def test_sample_state_without_extra_regions_scans_only_main_windows(caplog, sample_state_harness):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     scanned, window_indices, _, _, _ = sample_state_harness
 
     frame = sample_state(
@@ -128,7 +131,7 @@ def test_sample_state_without_extra_regions_scans_only_main_windows(capsys, samp
     assert frame.empty
     assert len(scanned) == 4
     assert window_indices == [0, 1, 2, 3]
-    assert "extra region" not in capsys.readouterr().out
+    assert "extra region" not in caplog.text
 
 
 @pytest.mark.parametrize(

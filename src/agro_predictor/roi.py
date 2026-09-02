@@ -1,6 +1,7 @@
 """Region of interest: Brazilian state boundaries from the IBGE malhas API."""
 
 import gzip
+import logging
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode
@@ -8,6 +9,8 @@ from urllib.parse import urlencode
 import geopandas as gpd
 
 from agro_predictor.config import ROI_DIR
+
+log = logging.getLogger(__name__)
 
 # IBGE "malhas" v3 API; serves SIRGAS 2000 (EPSG:4674).
 BOUNDARY_URL = "https://servicodados.ibge.gov.br/api/v3/malhas/estados/{uf}?" + urlencode(
@@ -56,6 +59,6 @@ def describe_boundary(uf: str) -> None:
     path = fetch_state_boundary(uf)
     boundary = gpd.read_file(path)
     lon_min, lat_min, lon_max, lat_max = boundary.total_bounds
-    print(f"Boundary file: {path}")
-    print(f"CRS: {boundary.crs}")
-    print(f"Bounds: lon {lon_min:.3f}..{lon_max:.3f}, lat {lat_min:.3f}..{lat_max:.3f}")
+    log.info(f"Boundary file: {path}")
+    log.info(f"CRS: {boundary.crs}")
+    log.info(f"Bounds: lon {lon_min:.3f}..{lon_max:.3f}, lat {lat_min:.3f}..{lat_max:.3f}")

@@ -14,6 +14,7 @@ each point's MODIS time series for the requested crop-year window.
 
 import hashlib
 import json
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,8 @@ from rasterio.windows import Window
 
 from agro_predictor import config
 from agro_predictor.roi import fetch_state_boundary
+
+log = logging.getLogger(__name__)
 
 # Keep Collection 10 pinned: rotating collections during the historical sweep would
 # silently mix land-cover legends and methodology. Do not bump it without a
@@ -218,7 +221,7 @@ def collect_stable_points(
             window_index += 1
             if (i + 1) % 10 == 0:
                 done = {label: len(points) for label, points in primary.items()}
-                print(f"window {i + 1}/{max_windows}: {done}")
+                log.info(f"window {i + 1}/{max_windows}: {done}")
 
         for (
             region_lon_min,
@@ -227,7 +230,7 @@ def collect_stable_points(
             region_lat_max,
             windows,
         ) in extra_regions:
-            print(
+            log.info(
                 f"extra region ({region_lon_min:.2f}, {region_lat_min:.2f}, "
                 f"{region_lon_max:.2f}, {region_lat_max:.2f}): {windows} window(s)"
             )
@@ -295,9 +298,9 @@ def select_samples(
 
     boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
     state_shape = boundary.union_all()
-    print(
-        "windows per class:",
-        {label: len(windows) for label, windows in pool.primary_windows.items()},
+    log.info(
+        f"windows per class: "
+        f"{ {label: len(windows) for label, windows in pool.primary_windows.items()} }"
     )
 
     rows = []
@@ -309,16 +312,18 @@ def select_samples(
         duplicate_count = len(selection_pool) - len(deduped_pool)
         selection_pool = deduped_pool
         if duplicate_count:
-            print(f"{label}: dropped {duplicate_count} duplicate point(s) from overlapping windows")
+            log.warning(
+                f"{label}: dropped {duplicate_count} duplicate point(s) from overlapping windows"
+            )
         if used_overflow:
             contributing_windows = {point[2] for point in selection_pool}
-            print(
+            log.warning(
                 f"{label} is spatially concentrated: relaxed per-window cap "
                 f"(points from {len(contributing_windows)} window(s))"
             )
         reason = _drop_reason(selection_pool)
         if reason:
-            print(f"Dropping {label}: {reason}")
+            log.warning(f"Dropping {label}: {reason}")
             continue
         chosen = rng.choice(
             len(selection_pool),
@@ -338,7 +343,7 @@ def select_samples(
     frame = pd.DataFrame(rows)
     frame.attrs["legend_version"] = LEGEND_VERSION
     if not frame.empty:
-        print("Sampled per class:", frame["label"].value_counts().to_dict())
+        log.info(f"Sampled per class: {frame['label'].value_counts().to_dict()}")
     return frame
 
 

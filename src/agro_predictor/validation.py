@@ -1,6 +1,7 @@
 """R-free validation of classified maps against reference points."""
 
 import json
+import logging
 from datetime import date
 from pathlib import Path
 
@@ -10,6 +11,8 @@ import rasterio
 from rasterio.warp import transform
 
 from agro_predictor import areas, geo
+
+log = logging.getLogger(__name__)
 
 
 def sample_class_at_points(
@@ -327,16 +330,16 @@ def validate_map(
         encoding="utf-8",
     )
 
-    print(f"Overall accuracy: {metrics['overall_accuracy']:.4f}")
-    print(f"Kappa: {metrics['kappa']:.4f}")
+    log.info(f"Overall accuracy: {metrics['overall_accuracy']:.4f}")
+    log.info(f"Kappa: {metrics['kappa']:.4f}")
     if area_weighted is not None:
-        print(
+        log.info(
             f"Area-weighted OA: {area_weighted['overall_accuracy']:.4f} "
             f"(SE {area_weighted['overall_accuracy_se']:.4f})"
         )
     else:
-        print("areas.csv not found; skipping area-weighted metrics")
+        log.warning("areas.csv not found; skipping area-weighted metrics")
     per_class = pd.DataFrame.from_dict(metrics["per_class"], orient="index")
     per_class.index.name = "class"
-    print(per_class.to_string())
+    log.info(per_class.to_string())
     return metrics

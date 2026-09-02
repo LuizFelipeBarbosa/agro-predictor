@@ -1,3 +1,4 @@
+import logging
 import re
 from datetime import date
 from io import StringIO
@@ -305,7 +306,8 @@ def _spatial_split_frame() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_spatial_train_holdout_split_is_deterministic_and_stratified(capsys):
+def test_spatial_train_holdout_split_is_deterministic_and_stratified(caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     frame = _spatial_split_frame()
 
     first_train, first_holdout = spatial_train_holdout_split(frame, seed=42)
@@ -319,7 +321,7 @@ def test_spatial_train_holdout_split_is_deterministic_and_stratified(capsys):
             assert label in set(first_holdout["label"])
     assert (first_train["label"] == "Rare").sum() == 3
     assert "Rare" not in set(first_holdout["label"])
-    assert "split guard violated" not in capsys.readouterr().out
+    assert "split guard violated" not in caplog.text
     assert set(np.floor(first_holdout["longitude"] / 0.5).astype(int)) == {
         -101,
         -99,
@@ -368,7 +370,8 @@ def _to_sugarcane_split_frame() -> pd.DataFrame:
     )
 
 
-def test_spatial_split_guard_reassigns_class_with_too_little_train_data(capsys):
+def test_spatial_split_guard_reassigns_class_with_too_little_train_data(caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     frame = _to_sugarcane_split_frame()
 
     train, holdout = spatial_train_holdout_split(frame, seed=6)
@@ -378,10 +381,11 @@ def test_spatial_split_guard_reassigns_class_with_too_little_train_data(capsys):
     assert (
         "split guard violated for Sugarcane: 27 train / 173 holdout "
         "(train share 0.14 < 0.50); using point-level split"
-    ) in capsys.readouterr().out
+    ) in caplog.text
 
 
-def test_spatial_split_guard_reassigns_cell_concentrated_holdout(capsys):
+def test_spatial_split_guard_reassigns_cell_concentrated_holdout(caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     rows = []
     for cell_index in range(70):
         longitude = -70.25 + cell_index * 0.5
@@ -398,10 +402,11 @@ def test_spatial_split_guard_reassigns_cell_concentrated_holdout(capsys):
     assert (
         "split guard violated for Cerrado: 73 train / 73 holdout "
         "(one cell holds 0.97 of holdout (>0.25)); using point-level split"
-    ) in capsys.readouterr().out
+    ) in caplog.text
 
 
-def test_spatial_split_guard_reduces_oversized_class_share(capsys):
+def test_spatial_split_guard_reduces_oversized_class_share(caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     rows = []
     for cell_index in range(20):
         longitude = -60.25 + cell_index * 0.5
@@ -420,7 +425,7 @@ def test_spatial_split_guard_reduces_oversized_class_share(capsys):
     assert (
         "split guard violated for Dominant: 40 of 88 holdout points "
         "(0.45 > 0.25); using point-level split"
-    ) in capsys.readouterr().out
+    ) in caplog.text
 
 
 def test_spatial_split_guard_fallback_is_deterministic():
@@ -433,7 +438,8 @@ def test_spatial_split_guard_fallback_is_deterministic():
     pd.testing.assert_frame_equal(first_holdout, second_holdout)
 
 
-def test_spatial_split_falls_back_for_classes_colocated_in_one_cell(capsys):
+def test_spatial_split_falls_back_for_classes_colocated_in_one_cell(caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     frame = pd.DataFrame(
         [
             *_cell_rows("Planted_Forest", -54.45, 10),
@@ -446,7 +452,7 @@ def test_spatial_split_falls_back_for_classes_colocated_in_one_cell(capsys):
     for label in ("Planted_Forest", "Soybean"):
         assert label in set(train["label"])
         assert label in set(holdout["label"])
-    output = capsys.readouterr().out
+    output = caplog.text
     assert (
         "spatial independence not achieved for Planted_Forest: all points in "
         "1 cell(s); using point-level split"
@@ -457,7 +463,8 @@ def test_spatial_split_falls_back_for_classes_colocated_in_one_cell(capsys):
     ) in output
 
 
-def test_spatial_split_uses_safe_whole_cell_remedy_when_available(capsys):
+def test_spatial_split_uses_safe_whole_cell_remedy_when_available(caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     frame = pd.DataFrame(
         [
             *_cell_rows("Fixable", -55.25, 3),
@@ -481,7 +488,7 @@ def test_spatial_split_uses_safe_whole_cell_remedy_when_available(capsys):
     train_cells = set(np.floor(train.loc[train["label"] == "Fixable", "longitude"] / 0.5))
     holdout_cells = set(np.floor(holdout.loc[holdout["label"] == "Fixable", "longitude"] / 0.5))
     assert train_cells.isdisjoint(holdout_cells)
-    assert "spatial independence not achieved for Fixable" not in capsys.readouterr().out
+    assert "spatial independence not achieved for Fixable" not in caplog.text
 
 
 def test_spatial_split_keeps_every_nonrare_class_on_both_sides():

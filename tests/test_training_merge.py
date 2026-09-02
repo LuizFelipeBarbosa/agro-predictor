@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import sys
 from dataclasses import replace
 from datetime import date
@@ -95,7 +96,8 @@ def test_check_holdout_conflicts_rejects_exact_overlap(tmp_path):
         check_holdout_conflicts(train_csv, holdout_csv)
 
 
-def test_check_holdout_conflicts_warns_for_shared_cell_only(tmp_path, capsys):
+def test_check_holdout_conflicts_warns_for_shared_cell_only(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     train_csv = tmp_path / "train.csv"
     holdout_csv = tmp_path / "holdout.csv"
     _frame(
@@ -115,7 +117,7 @@ def test_check_holdout_conflicts_warns_for_shared_cell_only(tmp_path, capsys):
         "shared_cells": 1,
         "shared_cell_points": 3,
     }
-    warning = capsys.readouterr().out
+    warning = caplog.text
     assert "WARNING" in warning
     assert "1 spatial cell(s)" in warning
     assert "3 point(s) total" in warning
@@ -123,7 +125,8 @@ def test_check_holdout_conflicts_warns_for_shared_cell_only(tmp_path, capsys):
     assert warning.count("\n") >= 4
 
 
-def test_check_holdout_conflicts_returns_zeros_without_warning(tmp_path, capsys):
+def test_check_holdout_conflicts_returns_zeros_without_warning(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     train_csv = tmp_path / "train.csv"
     holdout_csv = tmp_path / "holdout.csv"
     _frame([[-54.4, -20.4, "2023-09-14", "2024-08-31", "Pasture"]]).to_csv(train_csv, index=False)
@@ -136,7 +139,7 @@ def test_check_holdout_conflicts_returns_zeros_without_warning(tmp_path, capsys)
         "shared_cells": 0,
         "shared_cell_points": 0,
     }
-    assert capsys.readouterr().out == ""
+    assert caplog.text == ""
 
 
 def test_holdout_conflicts_are_ready_for_accuracy_and_summary_artifacts():

@@ -6,6 +6,7 @@ tests) work before R is installed.
 """
 
 import argparse
+import logging
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -628,6 +629,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="agro-predictor",
         description="Agriculture classification for Mato Grosso do Sul (sits/pysits + BDC)",
     )
+    parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("check", help="verify the R/sits/pysits/BDC setup")
@@ -932,6 +934,11 @@ COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(message)s",
+        stream=sys.stdout,
+    )
     return COMMANDS[args.command](args)
 
 
