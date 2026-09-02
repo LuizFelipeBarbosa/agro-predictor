@@ -82,6 +82,23 @@ class BuildCandidatesResponse(BaseModel):
     per_strategy: dict[str, int]
 
 
+BuildJobState = Literal["queued", "running", "done", "error"]
+
+
+class BuildJobAcceptedResponse(BaseModel):
+    job_id: str
+    run_name: str
+    state: BuildJobState
+
+
+class BuildJobResponse(BaseModel):
+    job_id: str
+    run_name: str
+    state: BuildJobState
+    result: BuildCandidatesResponse | None
+    error: str | None
+
+
 class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -1,7 +1,9 @@
 """FastAPI application factory and local-only labeler server."""
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
@@ -146,6 +148,9 @@ def create_app(
     application.state.db_path = db_path
     application.state.output_root = Path(output_root)
     application.state.labels_dir = Path(labels_dir)
+    application.state.build_executor = ThreadPoolExecutor(max_workers=1)
+    application.state.build_jobs = {}
+    application.state.build_jobs_lock = Lock()
     application.state.imagery_providers = (
         {"bdc-s2": BDCSentinelProvider()} if imagery_providers is None else imagery_providers
     )

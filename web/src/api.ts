@@ -82,6 +82,14 @@ export interface BuildCandidatesResponse {
   per_strategy: Record<string, number>;
 }
 
+export interface BuildJobResponse {
+  job_id: string;
+  run_name: string;
+  state: "queued" | "running" | "done" | "error";
+  result: BuildCandidatesResponse | null;
+  error: string | null;
+}
+
 export type Position = [number, number, ...number[]];
 
 export type FootprintGeometry =
@@ -225,11 +233,15 @@ export const getRunManifest = (run: string) =>
   request<RunManifestResponse>(`/api/runs/${encodeURIComponent(run)}/manifest`);
 export const getRunProgress = (run: string) =>
   request<RunProgressResponse>(`/api/runs/${encodeURIComponent(run)}/progress`);
-export const buildCandidates = (run: string, body: BuildCandidatesRequest) =>
-  jsonRequest<BuildCandidatesResponse>(
+export const startCandidateBuild = (run: string, body: BuildCandidatesRequest) =>
+  jsonRequest<BuildJobResponse>(
     `/api/runs/${encodeURIComponent(run)}/candidates/build`,
     "POST",
     body,
+  );
+export const getCandidateBuild = (run: string, jobId: string) =>
+  request<BuildJobResponse>(
+    `/api/runs/${encodeURIComponent(run)}/candidates/build/${encodeURIComponent(jobId)}`,
   );
 
 export interface NextCandidateOptions {

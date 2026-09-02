@@ -15,6 +15,7 @@ from agro_predictor.labeler.app import create_app
 from agro_predictor.labeler.models import Annotation, Candidate, SplitCell
 from agro_predictor.labeler.models import Run as DatabaseRun
 from agro_predictor.labels import validate_labels
+from test_labeler_api import _wait_for_build
 
 
 def _candidate(run_id, index, longitude, latitude, label="Pasture"):
@@ -109,7 +110,8 @@ def _build_and_annotate_decisions(client):
         "/api/runs/test-run/candidates/build",
         json={"count": 6, "min_distance_m": 0, "strategy": "uncertainty"},
     )
-    assert build.status_code == 200, build.text
+    assert build.status_code == 202, build.text
+    assert _wait_for_build(client, build.json()["job_id"])["state"] == "done"
     reviewed = []
     for index, decision in enumerate(
         ("confirm", "correct", "unsure", "mixed", "bad_imagery", "skip")

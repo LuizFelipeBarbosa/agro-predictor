@@ -1,6 +1,8 @@
 import io
 import json
 import math
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -13,12 +15,13 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from rasterio.transform import xy
 from rasterio.warp import transform as warp_transform
-from sqlalchemy import func, select
+from sqlalchemy import MetaData, func, select, text
 
 from agro_predictor import class_catalog, config, runs
-from agro_predictor.labeler import annotations
+from agro_predictor.labeler import annotations, candidates, db
 from agro_predictor.labeler.app import create_app, serve
-from agro_predictor.labeler.models import Annotation, Candidate
+from agro_predictor.labeler.models import Annotation, Base, Candidate
+from agro_predictor.labeler.models import Run as DatabaseRun
 
 
 @pytest.fixture
@@ -34,6 +37,18 @@ def api_context(tmp_path, make_run_dir):
     application.state.engine.dispose()
 
 
+def _wait_for_build(client, job_id, *, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/runs/test-run/candidates/build/{job_id}")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if body["state"] in {"done", "error"}:
+            return body
+        time.sleep(0.005)
+    pytest.fail(f"candidate build {job_id} did not finish within {timeout} seconds")
+
+
 def _build(client, *, count=6, strategy="uncertainty"):
     response = client.post(
         "/api/runs/test-run/candidates/build",
@@ -44,8 +59,11 @@ def _build(client, *, count=6, strategy="uncertainty"):
             "seed": 7,
         },
     )
-    assert response.status_code == 200, response.text
-    return response.json()
+    assert response.status_code == 202, response.text
+    job = _wait_for_build(client, response.json()["job_id"])
+    assert job["state"] == "done", job
+    assert job["result"] is not None
+    return job["result"]
 
 
 def _next(client, reviewer):
@@ -186,6 +204,239 @@ def test_candidate_build_populates_queue_and_progress(api_context):
     assert progress["candidate_counts_by_status"]["claimed"] == 1
     assert sum(progress["candidate_counts_by_status"].values()) == result["inserted"]
     assert sum(run_summary["candidate_counts_by_status"].values()) == result["inserted"]
+
+
+def test_candidate_build_job_lifecycle(api_context):
+    client, _, _ = api_context
+
+    response = client.post(
+        "/api/runs/test-run/candidates/build",
+        json={
+            "strategy": "uncertainty",
+            "count": 5,
+            "min_distance_m": 0,
+            "seed": 7,
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    accepted = response.json()
+    assert accepted["job_id"]
+    assert accepted["run_name"] == "test-run"
+    assert accepted["state"] in {"queued", "running"}
+
+    finished = _wait_for_build(client, accepted["job_id"])
+    assert finished["state"] == "done"
+    assert finished["error"] is None
+    assert finished["result"]["run_name"] == "test-run"
+    assert finished["result"]["inserted"] == 5
+    assert finished["result"]["skipped_existing"] == 0
+    assert sum(finished["result"]["per_class"].values()) == 5
+    assert finished["result"]["per_strategy"] == {"uncertainty": 5}
+
+
+def test_candidate_build_rejects_duplicate_in_flight_job(api_context, monkeypatch):
+    client, _, _ = api_context
+    started = threading.Event()
+    release = threading.Event()
+    real_build_candidates = candidates.build_candidates
+
+    def blocking_build(*args, **kwargs):
+        started.set()
+        if not release.wait(timeout=5):
+            raise ValueError("timed out waiting to finish test build")
+        return real_build_candidates(*args, **kwargs)
+
+    monkeypatch.setattr(candidates, "build_candidates", blocking_build)
+    first = client.post(
+        "/api/runs/test-run/candidates/build",
+        json={
+            "strategy": "uncertainty",
+            "count": 1,
+            "min_distance_m": 0,
+            "seed": 7,
+        },
+    )
+    try:
+        assert first.status_code == 202, first.text
+        assert started.wait(timeout=2)
+        duplicate = client.post(
+            "/api/runs/test-run/candidates/build",
+            json={
+                "strategy": "uncertainty",
+                "count": 1,
+                "min_distance_m": 0,
+                "seed": 7,
+            },
+        )
+        assert duplicate.status_code == 409
+    finally:
+        release.set()
+
+    finished = _wait_for_build(client, first.json()["job_id"])
+    assert finished["state"] == "done"
+
+
+def test_candidate_build_records_error_state(api_context, monkeypatch):
+    client, _, _ = api_context
+
+    def failing_build(*_args, **_kwargs):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(candidates, "build_candidates", failing_build)
+    response = client.post(
+        "/api/runs/test-run/candidates/build",
+        json={
+            "strategy": "uncertainty",
+            "count": 1,
+            "min_distance_m": 0,
+            "seed": 7,
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    finished = _wait_for_build(client, response.json()["job_id"])
+    assert finished["state"] == "error"
+    assert finished["result"] is None
+    assert finished["error"] == "boom"
+
+
+def test_latest_candidate_build(api_context):
+    client, _, _ = api_context
+
+    missing = client.get("/api/runs/test-run/candidates/build")
+    assert missing.status_code == 404
+
+    response = client.post(
+        "/api/runs/test-run/candidates/build",
+        json={
+            "strategy": "uncertainty",
+            "count": 1,
+            "min_distance_m": 0,
+            "seed": 7,
+        },
+    )
+    assert response.status_code == 202, response.text
+    job_id = response.json()["job_id"]
+
+    latest = client.get("/api/runs/test-run/candidates/build")
+    assert latest.status_code == 200
+    assert latest.json()["job_id"] == job_id
+
+    finished = _wait_for_build(client, job_id)
+    assert client.get("/api/runs/test-run/candidates/build").json() == finished
+
+
+def test_init_db_adds_indexes_to_preexisting_tables(tmp_path):
+    old_metadata = MetaData()
+    for table in Base.metadata.sorted_tables:
+        old_table = table.to_metadata(old_metadata)
+        old_table.indexes.clear()
+
+    engine = db.get_engine(tmp_path / "old-labeler.sqlite")
+    index_names = {
+        "ix_candidates_run_status_priority",
+        "ix_candidates_run_label_status",
+        "ix_annotations_candidate_superseded",
+    }
+    try:
+        old_metadata.create_all(engine)
+        with engine.connect() as connection:
+            before = set(
+                connection.scalars(text("SELECT name FROM sqlite_master WHERE type = 'index'"))
+            )
+        assert index_names.isdisjoint(before)
+
+        db.init_db(engine)
+
+        with engine.connect() as connection:
+            after = set(
+                connection.scalars(text("SELECT name FROM sqlite_master WHERE type = 'index'"))
+            )
+        assert index_names <= after
+    finally:
+        engine.dispose()
+
+
+def test_progress_matches_per_row_aggregation(api_context):
+    client, application, run_dir = api_context
+    status_rows = [
+        ("Forest", "available"),
+        ("Forest", "available"),
+        ("Forest", "claimed"),
+        ("Forest", "reviewed"),
+        ("Forest", "skipped"),
+        ("Pasture", "claimed"),
+        ("Pasture", "claimed"),
+        ("Pasture", "reviewed"),
+        ("Pasture", "reviewed"),
+        ("Cerrado", "skipped"),
+    ]
+    manifest = runs.load_manifest(run_dir)
+    with application.state.session_factory() as session:
+        run_row = DatabaseRun(
+            name=manifest.name,
+            path=str(manifest.path),
+            start_date=manifest.start_date,
+            end_date=manifest.end_date,
+            version=manifest.version,
+            manifest_hash=manifest.manifest_hash,
+        )
+        session.add(run_row)
+        session.flush()
+        session.add_all(
+            [
+                Candidate(
+                    run_id=run_row.id,
+                    source_tile="012010",
+                    row_idx=index,
+                    col_idx=0,
+                    longitude=-50.0,
+                    latitude=-20.0,
+                    footprint_geojson=json.dumps(
+                        {
+                            "type": "Polygon",
+                            "coordinates": [[[-50, -20], [-49, -20], [-50, -20]]],
+                        }
+                    ),
+                    predicted_label=predicted_label,
+                    probabilities_json=json.dumps({predicted_label: 1.0}),
+                    confidence=1.0,
+                    margin=1.0,
+                    entropy=0.0,
+                    strategy="uncertainty",
+                    priority=float(index),
+                    status=status,
+                )
+                for index, (predicted_label, status) in enumerate(status_rows)
+            ]
+        )
+        session.commit()
+
+    candidate_counts = {
+        "available": 0,
+        "claimed": 0,
+        "reviewed": 0,
+        "skipped": 0,
+    }
+    per_class = {}
+    for predicted_label, status in status_rows:
+        candidate_counts[status] += 1
+        class_counts = per_class.setdefault(
+            predicted_label,
+            {"queued": 0, "reviewed": 0, "skipped": 0},
+        )
+        bucket = "queued" if status in {"available", "claimed"} else status
+        class_counts[bucket] += 1
+
+    response = client.get("/api/runs/test-run/progress")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "candidate_counts_by_status": candidate_counts,
+        "per_predicted_class": dict(sorted(per_class.items())),
+        "decision_counts": {},
+    }
 
 
 def test_queue_claims_in_ascending_priority_order(api_context):

@@ -9,7 +9,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, or_, select, text
-from sqlalchemy.orm import Session
 
 from agro_predictor import class_catalog, runs
 from agro_predictor.labeler.models import Annotation, Candidate
@@ -54,13 +53,12 @@ def _utc_datetime(value: datetime | None) -> datetime | None:
     return value.astimezone(UTC)
 
 
-def _candidate_response(session: Session, candidate: Candidate) -> CandidateResponse:
-    run_name = session.scalar(select(DatabaseRun.name).where(DatabaseRun.id == candidate.run_id))
-    if run_name is None:  # pragma: no cover - protected by the database foreign key
+def _candidate_response(candidate: Candidate) -> CandidateResponse:
+    if candidate.run is None:  # pragma: no cover - protected by the database foreign key
         raise HTTPException(status_code=404, detail="Candidate not found")
     return CandidateResponse(
         id=candidate.id,
-        run=run_name,
+        run=candidate.run.name,
         longitude=candidate.longitude,
         latitude=candidate.latitude,
         footprint=json.loads(candidate.footprint_geojson),
@@ -124,7 +122,7 @@ def claim_next_candidate(
         candidate.claimed_by = reviewer
         candidate.claim_expires_at = now + _LEASE_DURATION
         session.flush()
-        return _candidate_response(session, candidate)
+        return _candidate_response(candidate)
 
 
 @router.post("/candidates/{candidate_id}/claim", response_model=CandidateResponse)
@@ -149,7 +147,7 @@ def claim_candidate(
         candidate.claimed_by = reviewer
         candidate.claim_expires_at = now + _LEASE_DURATION
         session.flush()
-        return _candidate_response(session, candidate)
+        return _candidate_response(candidate)
 
 
 @router.get("/candidates/{candidate_id}", response_model=CandidateResponse)
@@ -159,7 +157,7 @@ def get_candidate(candidate_id: int, request: Request) -> CandidateResponse:
         candidate = session.get(Candidate, candidate_id)
         if candidate is None:
             raise HTTPException(status_code=404, detail="Candidate not found")
-        return _candidate_response(session, candidate)
+        return _candidate_response(candidate)
 
 
 def _selected_label(body: AnnotationRequest) -> str | None:
@@ -291,4 +289,4 @@ def undo_annotation(
         candidate.claimed_by = body.reviewer
         candidate.claim_expires_at = now + _LEASE_DURATION
         session.flush()
-        return _candidate_response(session, candidate)
+        return _candidate_response(candidate)

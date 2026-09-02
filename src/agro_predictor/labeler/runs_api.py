@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
@@ -17,6 +20,9 @@ from agro_predictor.labeler.models import Run as DatabaseRun
 from agro_predictor.labeler.schemas import (
     BuildCandidatesRequest,
     BuildCandidatesResponse,
+    BuildJobAcceptedResponse,
+    BuildJobResponse,
+    BuildJobState,
     CandidateStatusCounts,
     CatalogEntryResponse,
     LegendEntryResponse,
@@ -32,6 +38,65 @@ router = APIRouter()
 _RUN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 _CANDIDATE_STATUSES = ("available", "claimed", "reviewed", "skipped")
 _REVIEW_DECISIONS = ("confirm", "correct", "unsure", "mixed", "bad_imagery")
+
+
+@dataclass
+class BuildJob:
+    job_id: str
+    run_name: str
+    state: BuildJobState
+    submitted_at: datetime
+    finished_at: datetime | None = None
+    result: BuildCandidatesResponse | None = None
+    error: str | None = None
+
+
+def _build_job_response(job: BuildJob) -> BuildJobResponse:
+    return BuildJobResponse(
+        job_id=job.job_id,
+        run_name=job.run_name,
+        state=job.state,
+        result=job.result,
+        error=job.error,
+    )
+
+
+def _run_candidate_build(
+    app_state, job_id: str, run_path: Path, body: BuildCandidatesRequest
+) -> None:
+    with app_state.build_jobs_lock:
+        job = app_state.build_jobs[job_id]
+        job.state = "running"
+
+    try:
+        result = candidates.build_candidates(
+            run_path,
+            strategy=body.strategy,
+            count=body.count,
+            min_distance_m=body.min_distance_m,
+            classes=None if body.classes is None else tuple(body.classes),
+            exclude_points=load_labels(app_state.labels_dir / "labels.csv"),
+            seed=body.seed,
+            db_path=app_state.db_path,
+        )
+    except (RuntimeError, ValueError) as error:
+        with app_state.build_jobs_lock:
+            job.state = "error"
+            job.error = str(error)
+            job.finished_at = datetime.now(UTC)
+        return
+
+    response = BuildCandidatesResponse(
+        run_name=result.run_name,
+        inserted=result.inserted,
+        skipped_existing=result.skipped_existing,
+        per_class=result.per_class,
+        per_strategy=result.per_strategy,
+    )
+    with app_state.build_jobs_lock:
+        job.state = "done"
+        job.result = response
+        job.finished_at = datetime.now(UTC)
 
 
 def resolve_run(run: str, request: Request) -> runs.RunManifest:
@@ -140,17 +205,17 @@ def get_progress(
     with request.app.state.session_factory() as session:
         run_row = session.scalar(select(DatabaseRun).where(DatabaseRun.name == manifest.name))
         if run_row is not None:
-            for predicted_label, status in session.execute(
-                select(Candidate.predicted_label, Candidate.status).where(
-                    Candidate.run_id == run_row.id
-                )
+            for predicted_label, status, count in session.execute(
+                select(Candidate.predicted_label, Candidate.status, func.count())
+                .where(Candidate.run_id == run_row.id)
+                .group_by(Candidate.predicted_label, Candidate.status)
             ):
-                status_counts[status] += 1
+                status_counts[status] += count
                 class_counts = per_class.setdefault(predicted_label, Counter())
                 if status in {"available", "claimed"}:
-                    class_counts["queued"] += 1
+                    class_counts["queued"] += count
                 elif status in {"reviewed", "skipped"}:
-                    class_counts[status] += 1
+                    class_counts[status] += count
 
             decision_counts = dict(
                 session.execute(
@@ -182,31 +247,80 @@ def get_progress(
     )
 
 
-@router.post("/runs/{run}/candidates/build", response_model=BuildCandidatesResponse)
+@router.post(
+    "/runs/{run}/candidates/build",
+    response_model=BuildJobAcceptedResponse,
+    status_code=202,
+)
 def build_run_candidates(
     body: BuildCandidatesRequest,
     request: Request,
     manifest: Annotated[runs.RunManifest, Depends(resolve_run)],
-) -> BuildCandidatesResponse:
-    """Build and persist a bounded candidate queue for one run."""
-    try:
-        result = candidates.build_candidates(
-            manifest.path,
-            strategy=body.strategy,
-            count=body.count,
-            min_distance_m=body.min_distance_m,
-            classes=None if body.classes is None else tuple(body.classes),
-            exclude_points=load_labels(request.app.state.labels_dir / "labels.csv"),
-            seed=body.seed,
-            db_path=request.app.state.db_path,
-        )
-    except (RuntimeError, ValueError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+) -> BuildJobAcceptedResponse:
+    """Queue a candidate build for one run."""
+    app_state = request.app.state
+    with app_state.build_jobs_lock:
+        if any(
+            job.run_name == manifest.name and job.state in {"queued", "running"}
+            for job in app_state.build_jobs.values()
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A candidate build is already in progress for this run",
+            )
 
-    return BuildCandidatesResponse(
-        run_name=result.run_name,
-        inserted=result.inserted,
-        skipped_existing=result.skipped_existing,
-        per_class=result.per_class,
-        per_strategy=result.per_strategy,
+        job_id = uuid4().hex
+        app_state.build_jobs[job_id] = BuildJob(
+            job_id=job_id,
+            run_name=manifest.name,
+            state="queued",
+            submitted_at=datetime.now(UTC),
+        )
+        app_state.build_executor.submit(
+            _run_candidate_build,
+            app_state,
+            job_id,
+            manifest.path,
+            body,
+        )
+
+    return BuildJobAcceptedResponse(
+        job_id=job_id,
+        run_name=manifest.name,
+        state="queued",
     )
+
+
+@router.get(
+    "/runs/{run}/candidates/build/{job_id}",
+    response_model=BuildJobResponse,
+)
+def get_candidate_build(
+    job_id: str,
+    request: Request,
+    manifest: Annotated[runs.RunManifest, Depends(resolve_run)],
+) -> BuildJobResponse:
+    """Return one candidate-build job for a run."""
+    with request.app.state.build_jobs_lock:
+        job = request.app.state.build_jobs.get(job_id)
+        if job is None or job.run_name != manifest.name:
+            raise HTTPException(status_code=404, detail="Candidate build job not found")
+        return _build_job_response(job)
+
+
+@router.get(
+    "/runs/{run}/candidates/build",
+    response_model=BuildJobResponse,
+)
+def get_latest_candidate_build(
+    request: Request,
+    manifest: Annotated[runs.RunManifest, Depends(resolve_run)],
+) -> BuildJobResponse:
+    """Return the most recently submitted candidate-build job for a run."""
+    with request.app.state.build_jobs_lock:
+        jobs = [
+            job for job in request.app.state.build_jobs.values() if job.run_name == manifest.name
+        ]
+        if not jobs:
+            raise HTTPException(status_code=404, detail="Candidate build job not found")
+        return _build_job_response(max(jobs, key=lambda job: job.submitted_at))

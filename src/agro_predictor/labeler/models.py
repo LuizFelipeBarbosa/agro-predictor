@@ -2,8 +2,18 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 def _utc_now() -> datetime:
@@ -33,6 +43,13 @@ class Candidate(Base):
     __tablename__ = "candidates"
     __table_args__ = (
         UniqueConstraint("run_id", "source_tile", "row_idx", "col_idx", name="uq_candidate_pixel"),
+        Index("ix_candidates_run_status_priority", "run_id", "status", "priority", "id"),
+        Index(
+            "ix_candidates_run_label_status",
+            "run_id",
+            "predicted_label",
+            "status",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -55,10 +72,14 @@ class Candidate(Base):
     claim_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    run: Mapped[Run] = relationship(lazy="joined")
 
 
 class Annotation(Base):
     __tablename__ = "annotations"
+    __table_args__ = (
+        Index("ix_annotations_candidate_superseded", "candidate_id", "superseded_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     candidate_id: Mapped[int] = mapped_column(ForeignKey("candidates.id"), nullable=False)

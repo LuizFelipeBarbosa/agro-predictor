@@ -27,8 +27,11 @@ def get_engine(db_path: Path = DEFAULT_DB_PATH) -> Engine:
 
 
 def init_db(engine: Engine) -> None:
-    """Create all labeler tables that do not already exist."""
+    """Create missing labeler tables and indexes."""
     Base.metadata.create_all(engine)
+    for table in Base.metadata.sorted_tables:
+        for index in table.indexes:
+            index.create(engine, checkfirst=True)
 
 
 def session_factory(engine: Engine) -> sessionmaker[Session]:
