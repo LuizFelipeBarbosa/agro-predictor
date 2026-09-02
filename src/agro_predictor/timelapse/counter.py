@@ -44,6 +44,7 @@ class DetectorParams:
     demean_block_px: int = 0
     recovery_months: int = 0
     recovery_m: int = 0
+    recovery_green_fraction: float = 0.85
 
     def __post_init__(self) -> None:
         if self.version not in {"v1", "v2"}:
@@ -58,6 +59,10 @@ class DetectorParams:
             or self.persistence_m > self.persistence_n
         ):
             raise ValueError("persistence_m must be a positive int no greater than persistence_n")
+        if self.recovery_m > self.recovery_months:
+            raise ValueError("recovery_m must be no greater than recovery_months")
+        if self.demean_block_px % 64 != 0:
+            raise ValueError("demean_block_px must be a multiple of 64")
 
     def detector_id(self) -> str:
         """Return the canonical name or stable hash for this detector configuration."""
@@ -446,6 +451,8 @@ class _StripState:
     fill: render.FillState | None = None
     persist_mask: np.ndarray | None = None
     persist_count: np.ndarray | None = None
+    recovery_countdown: np.ndarray | None = None
+    recovery_tally: np.ndarray | None = None
 
 
 def _update_v1(
@@ -469,9 +476,59 @@ def _update_v1(
     np.minimum(state.streak, params.persistence_n, out=state.streak)
     state.streak[not_below] = 0
     state.first_below[not_below] = 0
-    newly_converted = ~state.converted & (state.streak >= params.persistence_m)
+    newly_converted = (state.converted == 0) & (state.streak >= params.persistence_m)
     state.converted_month[newly_converted] = state.first_below[newly_converted]
-    state.converted |= newly_converted
+    state.converted[newly_converted] = 2
+
+
+def _regional_block_median(
+    anomaly: np.ndarray,
+    reference: np.ndarray,
+    block_size: int,
+) -> np.ndarray:
+    """Broadcast robust block anomaly medians across a strip."""
+    rows, columns = anomaly.shape
+    block_rows = (rows + block_size - 1) // block_size
+    block_columns = (columns + block_size - 1) // block_size
+    medians = np.full((block_rows, block_columns), np.nan, dtype=float)
+
+    for block_row in range(block_rows):
+        row_start = block_row * block_size
+        row_end = min(row_start + block_size, rows)
+        for block_column in range(block_columns):
+            column_start = block_column * block_size
+            column_end = min(column_start + block_size, columns)
+            decimated_reference = reference[row_start:row_end:8, column_start:column_end:8]
+            if np.count_nonzero(decimated_reference) < 16:
+                continue
+            decimated_anomaly = anomaly[row_start:row_end:8, column_start:column_end:8]
+            medians[block_row, block_column] = np.median(decimated_anomaly[decimated_reference])
+
+    defined = ~np.isnan(medians)
+    fallback = float(np.median(medians[defined])) if np.any(defined) else 0.0
+    medians[~defined] = fallback
+    return np.repeat(np.repeat(medians, block_size, axis=0), block_size, axis=1)[:rows, :columns]
+
+
+def _advance_recovery(
+    state: _StripState,
+    was_provisional: np.ndarray,
+    observed: np.ndarray,
+    below: np.ndarray,
+    composite_float: np.ndarray,
+    base: np.ndarray,
+    params: DetectorParams,
+) -> np.ndarray:
+    """Advance existing provisional pixels and return those whose window expired."""
+    assert state.recovery_countdown is not None
+    assert state.recovery_tally is not None
+
+    advancing = was_provisional & observed
+    decrementing = advancing & (state.recovery_countdown > 0)
+    state.recovery_countdown[decrementing] -= 1
+    green = advancing & ~below & (composite_float >= params.recovery_green_fraction * base)
+    state.recovery_tally[green] += 1
+    return advancing & (state.recovery_countdown == 0)
 
 
 def _update_v2(
@@ -486,6 +543,7 @@ def _update_v2(
     assert state.persist_mask is not None
     assert state.persist_count is not None
 
+    was_provisional = state.converted == 1 if params.recovery_months > 0 else None
     observed = composite != state.nodata
     mean_strip = stat_strips["mean"]
     n_strip = stat_strips["n"]
@@ -508,10 +566,18 @@ def _update_v2(
     mad_effective = np.where(mad_strip == state.nodata, 0, mad_strip).astype(float)
     threshold = np.maximum(float(params.threshold_abs), params.mad_k * mad_effective)
     composite_float = composite.astype(float)
-    below = observed & ((base - composite_float) > threshold)
+    no_evidence = ~observed | base_is_nodata
+    if params.demean_block_px > 0:
+        anomaly = composite_float - base
+        prior_below_count = _POPCOUNT_TABLE[state.persist_mask]
+        reference = observed & ~no_evidence & (state.persist_mask == 0) & (prior_below_count == 0)
+        block_median = _regional_block_median(anomaly, reference, params.demean_block_px)
+        dev = -(anomaly - block_median)
+        below = observed & (dev > threshold)
+    else:
+        below = observed & ((base - composite_float) > threshold)
     if params.fraction > 0:
         below &= composite_float < params.fraction * base
-    no_evidence = ~observed | base_is_nodata
     below &= ~no_evidence
 
     shifted = ((state.persist_mask << 1) | below.astype(np.uint16)) & (
@@ -528,13 +594,48 @@ def _update_v2(
     clear_first = observed & ~below & (below_count == 0)
     state.first_below[clear_first] = 0
 
-    newly_converted = (
-        ~state.converted
+    expired = None
+    if was_provisional is not None:
+        expired = _advance_recovery(
+            state,
+            was_provisional,
+            observed,
+            below,
+            composite_float,
+            base,
+            params,
+        )
+
+    newly_reaching_threshold = (
+        (state.converted == 0)
         & (state.persist_count >= params.persistence_n)
         & (below_count >= params.persistence_m)
     )
-    state.converted_month[newly_converted] = state.first_below[newly_converted]
-    state.converted |= newly_converted
+    if params.recovery_months == 0:
+        state.converted_month[newly_reaching_threshold] = state.first_below[
+            newly_reaching_threshold
+        ]
+        state.converted[newly_reaching_threshold] = 2
+        return
+
+    assert expired is not None
+    assert state.recovery_countdown is not None
+    assert state.recovery_tally is not None
+    state.converted[newly_reaching_threshold] = 1
+    state.converted_month[newly_reaching_threshold] = 0
+    state.recovery_countdown[newly_reaching_threshold] = params.recovery_months
+    state.recovery_tally[newly_reaching_threshold] = 0
+
+    reverting = expired & (state.recovery_tally >= params.recovery_m)
+    confirming = expired & ~reverting
+    state.converted[reverting] = 0
+    state.first_below[reverting] = 0
+    state.persist_mask[reverting] = 0
+    state.persist_count[reverting] = 0
+    state.recovery_countdown[reverting] = 0
+    state.recovery_tally[reverting] = 0
+    state.converted[confirming] = 2
+    state.converted_month[confirming] = state.first_below[confirming]
 
 
 def _read_baseline_strips(
@@ -664,13 +765,15 @@ def compute_counter(
         shape = (rows, window_width)
         state = _StripState(
             nodata=grid.nodata,
-            converted=np.zeros(shape, dtype=bool),
+            converted=np.zeros(shape, dtype=np.uint8),
             first_below=np.zeros(shape, dtype=np.uint16),
             converted_month=np.zeros(shape, dtype=np.uint16),
         )
         if detector.version == "v2":
             state.persist_mask = np.zeros(shape, dtype=np.uint16)
             state.persist_count = np.zeros(shape, dtype=np.uint8)
+            state.recovery_countdown = np.zeros(shape, dtype=np.uint8)
+            state.recovery_tally = np.zeros(shape, dtype=np.uint8)
         else:
             state.streak = np.zeros(shape, dtype=np.uint8)
             state.fill = render.FillState(grid, shape=shape)
@@ -701,11 +804,13 @@ def compute_counter(
                 _update_v2(state, composite, stat_strips, month, month_index, detector)
             else:
                 _update_v1(state, composite, stat_strips["mean"], month_index, detector)
-            counted_pixels = state.converted if mask_strip is None else state.converted & mask_strip
+            confirmed = state.converted == 2
+            counted_pixels = confirmed if mask_strip is None else confirmed & mask_strip
             converted_pixels[month] += int(np.count_nonzero(counted_pixels))
             del composite
 
-        counted_pixels = state.converted if mask_strip is None else state.converted & mask_strip
+        confirmed = state.converted == 2
+        counted_pixels = confirmed if mask_strip is None else confirmed & mask_strip
         attribution_counts = np.bincount(
             state.converted_month[counted_pixels], minlength=len(months_list) + 1
         )

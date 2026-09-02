@@ -789,7 +789,7 @@ def test_detector_params_from_json_coerces_every_supported_field():
                 "fraction": "0.7",
                 "persistence_m": "4",
                 "persistence_n": "8",
-                "demean_block_px": "32",
+                "demean_block_px": "64",
                 "recovery_months": "3",
                 "recovery_m": "2",
             }
@@ -804,7 +804,7 @@ def test_detector_params_from_json_coerces_every_supported_field():
         fraction=0.7,
         persistence_m=4,
         persistence_n=8,
-        demean_block_px=32,
+        demean_block_px=64,
         recovery_months=3,
         recovery_m=2,
     )
@@ -1050,3 +1050,218 @@ def test_cli_counter_surfaces_missing_baseline_error(grid, monkeypatch, capsys):
     assert result == 1
     assert "run `timelapse baseline` first" in output
     assert "Traceback" not in output
+
+
+def _square_grid(size=64):
+    return GridSpec(
+        grid_id=f"square-{size}",
+        crs_wkt=CRS.from_epsg(4326).to_wkt(),
+        transform=Affine(250, 0, 0, 0, -250, 0),
+        width=size,
+        height=size,
+        nodata=-3000,
+    )
+
+
+def test_v2_defaults_leave_detection_timing_unchanged(grid, tmp_path):
+    _write_counter_baselines(grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-06")
+    for month in requested_months:
+        values = _constant_values(grid, 5000)
+        values[0, 0] = 3000
+        _write_composite(grid, month, values)
+
+    detector = counter.DetectorParams(version="v2", mad_k=0, fraction=0)
+    values = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            grid,
+            output_dir=tmp_path / "v2-default-features",
+            detector=detector,
+        )
+    )
+
+    assert detector.demean_block_px == 0
+    assert detector.recovery_months == 0
+    assert list(values.values()) == [0.0, 0.0, 0.0, 0.0, 0.0, 0.1]
+
+
+def test_v2_regional_demeaning_suppresses_uniform_drought(monkeypatch, tmp_path):
+    square_grid = _square_grid()
+    monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 64)
+    _write_counter_baselines(square_grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-08")
+    for month in requested_months:
+        _write_composite(square_grid, month, _constant_values(square_grid, 3000))
+
+    common_params = {"version": "v2", "mad_k": 0, "fraction": 0}
+    raw_values = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            square_grid,
+            strip_rows=64,
+            output_dir=tmp_path / "raw-uniform-drought",
+            detector=counter.DetectorParams(**common_params),
+        )
+    )
+    demeaned_values = _counter_values(
+        counter.compute_counter(
+            requested_months,
+            square_grid,
+            strip_rows=64,
+            output_dir=tmp_path / "demeaned-uniform-drought",
+            detector=counter.DetectorParams(**common_params, demean_block_px=64),
+        )
+    )
+
+    expected_area = square_grid.width * square_grid.height * counter.pixel_area_km2(square_grid)
+    assert raw_values["2020-08"] == expected_area
+    assert all(value == 0.0 for value in demeaned_values.values())
+
+
+def test_v2_regional_demeaning_preserves_local_decline(monkeypatch, tmp_path):
+    square_grid = _square_grid()
+    monkeypatch.setattr(counter, "STRIP_ALIGNMENT", 64)
+    _write_counter_baselines(square_grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-08")
+    for month in requested_months:
+        values = _constant_values(square_grid, 5000)
+        values[0, 0] = 3000
+        _write_composite(square_grid, month, values)
+
+    common_params = {"version": "v2", "mad_k": 0, "fraction": 0}
+    for output_name, demean_block_px in (("raw-local", 0), ("demeaned-local", 64)):
+        values = _counter_values(
+            counter.compute_counter(
+                requested_months,
+                square_grid,
+                strip_rows=64,
+                output_dir=tmp_path / output_name,
+                detector=counter.DetectorParams(
+                    **common_params,
+                    demean_block_px=demean_block_px,
+                ),
+            )
+        )
+        assert values["2020-08"] == round(counter.pixel_area_km2(square_grid), 1)
+
+
+def test_v2_recovery_reverts_fully_green_pixel(grid, tmp_path):
+    _write_counter_baselines(grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-12")
+    for month_index, month in enumerate(requested_months):
+        values = _constant_values(grid, 5000)
+        if month_index < 6:
+            values[0, 0] = 3000
+        _write_composite(grid, month, values)
+
+    outputs = counter.compute_counter(
+        requested_months,
+        grid,
+        output_dir=tmp_path / "reverted",
+        detector=counter.DetectorParams(
+            version="v2",
+            mad_k=0,
+            fraction=0,
+            recovery_months=6,
+            recovery_m=4,
+        ),
+    )
+
+    assert all(value == 0.0 for value in _counter_values(outputs).values())
+    attribution = _load_json(outputs.attribution_json)
+    assert all(value == 0.0 for value in attribution["by_month"].values())
+
+
+def test_v2_recovery_confirms_persistent_loss_after_full_window(grid, tmp_path):
+    _write_counter_baselines(grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2020-12")
+    for month in requested_months:
+        values = _constant_values(grid, 5000)
+        values[0, 0] = 3000
+        _write_composite(grid, month, values)
+
+    outputs = counter.compute_counter(
+        requested_months,
+        grid,
+        output_dir=tmp_path / "confirmed",
+        detector=counter.DetectorParams(
+            version="v2",
+            mad_k=0,
+            fraction=0,
+            recovery_months=6,
+            recovery_m=4,
+        ),
+    )
+
+    values = _counter_values(outputs)
+    assert all(values[month] == 0.0 for month in requested_months[:-1])
+    expected_area = round(counter.pixel_area_km2(grid), 1)
+    assert values["2020-12"] == expected_area
+    attribution = _load_json(outputs.attribution_json)["by_month"]
+    assert attribution["2020-01"] == expected_area
+    assert attribution["2020-12"] == 0.0
+
+
+def test_v2_recovery_uses_fresh_attribution_after_reversion(grid, tmp_path):
+    _write_counter_baselines(grid, with_stats=True)
+    requested_months = months.month_range("2020-01", "2021-12")
+    for month_index, month in enumerate(requested_months):
+        values = _constant_values(grid, 5000)
+        if month_index < 6 or month_index >= 12:
+            values[0, 0] = 3000
+        _write_composite(grid, month, values)
+
+    outputs = counter.compute_counter(
+        requested_months,
+        grid,
+        output_dir=tmp_path / "reverted-then-confirmed",
+        detector=counter.DetectorParams(
+            version="v2",
+            mad_k=0,
+            fraction=0,
+            recovery_months=6,
+            recovery_m=4,
+        ),
+    )
+
+    values = _counter_values(outputs)
+    assert all(values[month] == 0.0 for month in requested_months[:-1])
+    expected_area = round(counter.pixel_area_km2(grid), 1)
+    assert values["2021-12"] == expected_area
+    attribution = _load_json(outputs.attribution_json)["by_month"]
+    assert attribution["2020-01"] == 0.0
+    assert attribution["2021-01"] == expected_area
+    assert attribution["2021-12"] == 0.0
+
+
+def test_detector_params_validates_recovery_and_demeaning():
+    with pytest.raises(ValueError, match="recovery_m must be no greater than recovery_months"):
+        counter.DetectorParams(version="v2", recovery_months=3, recovery_m=4)
+    with pytest.raises(ValueError, match="demean_block_px must be a multiple of 64"):
+        counter.DetectorParams(version="v2", demean_block_px=100)
+
+    assert counter.DetectorParams(version="v2", demean_block_px=0).demean_block_px == 0
+    assert counter.DetectorParams(version="v2", demean_block_px=64).demean_block_px == 64
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"demean_block_px": 64},
+        {"recovery_months": 7},
+        {"recovery_m": 4},
+        {"recovery_green_fraction": 0.9},
+    ],
+)
+def test_v2_detector_id_includes_demeaning_and_recovery_fields(override):
+    base_params = {
+        "version": "v2",
+        "recovery_months": 6,
+        "recovery_m": 3,
+    }
+
+    assert (
+        counter.DetectorParams(**base_params).detector_id()
+        != counter.DetectorParams(**(base_params | override)).detector_id()
+    )
