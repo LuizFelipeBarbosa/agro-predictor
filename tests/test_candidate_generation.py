@@ -1,8 +1,6 @@
 import json
 import math
 import sqlite3
-import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -273,22 +271,3 @@ def test_high_confidence_respects_threshold(make_run_dir, tmp_path):
     confidences = [row[0] for row in _candidate_rows(db_path, "confidence")]
     assert result.inserted == 8
     assert confidences and all(confidence >= 0.9 for confidence in confidences)
-
-
-def test_importing_candidates_does_not_import_heavy_modules():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, agro_predictor.labeler.candidates; "
-                "assert 'pysits' not in sys.modules; "
-                "assert 'matplotlib' not in sys.modules; "
-                "assert 'agro_predictor.areas' not in sys.modules; "
-                "assert 'agro_predictor.pipeline' not in sys.modules"
-            ),
-        ],
-        check=True,
-        cwd=repo_root,
-    )

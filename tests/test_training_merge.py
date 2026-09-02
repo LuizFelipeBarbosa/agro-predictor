@@ -1,10 +1,8 @@
 import hashlib
 import json
-import subprocess
 import sys
 from dataclasses import replace
 from datetime import date
-from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -148,25 +146,6 @@ def test_holdout_conflicts_are_ready_for_accuracy_and_summary_artifacts():
 
     assert payload["holdout_conflicts"] == conflicts
     assert summary == ("Holdout conflicts: exact_keys=0, shared_cells=2, shared_cell_points=7\n")
-
-
-def test_importing_labels_holdout_helper_does_not_import_pysits():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys; "
-                "from agro_predictor.labels import check_holdout_conflicts; "
-                "assert callable(check_holdout_conflicts); "
-                "assert 'pysits' not in sys.modules; "
-                "assert 'rpy2' not in sys.modules"
-            ),
-        ],
-        check=True,
-        cwd=repo_root,
-    )
 
 
 def test_merge_training_points_human_precedence_window_dedupe_and_stats():

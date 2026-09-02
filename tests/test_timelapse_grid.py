@@ -7,13 +7,23 @@ import pytest
 from agro_predictor import config, roi
 from agro_predictor.timelapse.grid import boundary_overlay, load_grid, state_mask, state_window
 
+pytestmark = [pytest.mark.repo_data, pytest.mark.slow]
+
 
 @pytest.fixture(scope="module")
-def grid():
+def grid(tmp_path_factory):
     missing = [uf for uf in config.ALL_UFS if not roi.boundary_path(uf).exists()]
     if missing:
         pytest.skip(f"Missing local UF boundary file(s): {', '.join(missing)}")
-    return load_grid()
+
+    isolated_root = tmp_path_factory.mktemp("timelapse_root")
+    (isolated_root / "grid.json").write_text(
+        (config.TIMELAPSE_ROOT / "grid.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(config, "TIMELAPSE_ROOT", isolated_root)
+        yield load_grid()
 
 
 def test_grid_has_exact_pixel_size_and_aligned_origin(grid):

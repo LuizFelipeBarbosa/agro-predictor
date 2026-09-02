@@ -7,6 +7,8 @@ import rasterio
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
 
+from agro_predictor import config
+
 PIXEL_SIZE = 231.65635826
 RASTER_CRS = CRS.from_proj4("+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs")
 TRANSFORM = from_origin(-5_000_000, -2_000_000, PIXEL_SIZE, PIXEL_SIZE)
@@ -19,6 +21,16 @@ CLASS_DATA = np.array(
     ],
     dtype=np.uint8,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_labels_csv(request, monkeypatch, tmp_path):
+    """Prevent tests from touching the repo's real data/labels/labels.csv."""
+    if request.node.module.__name__ == "test_config":
+        yield
+        return
+    monkeypatch.setattr(config, "LABELS_CSV_PATH", tmp_path / "labels.csv")
+    yield
 
 
 def _write_raster(path: Path, data: np.ndarray, *, nodata=None) -> None:

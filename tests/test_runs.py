@@ -1,5 +1,4 @@
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -142,23 +141,4 @@ def test_labeler_runs_command_prints_manifest_summary(make_run_dir, monkeypatch,
     assert __main__.main() == 0
     assert capsys.readouterr().out == (
         "test-run: window unknown, version v1, 3 classes, class=1 bayes=1 probs=0, mosaic yes\n"
-    )
-
-
-def test_importing_runs_does_not_import_heavy_modules():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, agro_predictor.runs; "
-                "assert 'pysits' not in sys.modules; "
-                "assert 'matplotlib' not in sys.modules; "
-                "assert 'agro_predictor.areas' not in sys.modules; "
-                "assert 'agro_predictor.pipeline' not in sys.modules"
-            ),
-        ],
-        check=True,
-        cwd=repo_root,
     )

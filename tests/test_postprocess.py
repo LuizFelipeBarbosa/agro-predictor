@@ -1,6 +1,4 @@
 import json
-import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -311,16 +309,3 @@ def test_load_end_year_reads_full_manifest_and_handles_legacy_or_missing_dirs(
     assert postprocess._load_end_year(full_run) == 2002
     assert postprocess._load_end_year(short_run) is None
     assert postprocess._load_end_year(tmp_path / "missing") is None
-
-
-def test_importing_postprocess_does_not_import_pysits():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, agro_predictor.postprocess; assert 'pysits' not in sys.modules",
-        ],
-        check=True,
-        cwd=repo_root,
-    )

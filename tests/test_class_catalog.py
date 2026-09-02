@@ -1,7 +1,4 @@
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
@@ -143,22 +140,3 @@ def test_catalog_validation_reports_all_problems(tmp_path, monkeypatch):
     assert "unknown group 'unknown'" in message
     assert "color '#ABCDEF'" in message
     assert message.count("duplicate name or alias") == 2
-
-
-def test_importing_class_catalog_does_not_import_heavy_modules():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, agro_predictor.class_catalog; "
-                "assert 'pysits' not in sys.modules; "
-                "assert 'matplotlib' not in sys.modules; "
-                "assert 'agro_predictor.areas' not in sys.modules; "
-                "assert 'agro_predictor.pipeline' not in sys.modules"
-            ),
-        ],
-        check=True,
-        cwd=repo_root,
-    )

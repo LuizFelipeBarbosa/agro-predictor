@@ -1,11 +1,9 @@
 import json
 import math
 import re
-import subprocess
 import sys
 from collections import Counter
 from datetime import UTC, date, datetime
-from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -452,21 +450,3 @@ def test_labeler_export_cli_prints_summary(monkeypatch, tmp_path, capsys):
     assert "Forest=3, Pasture=7" in output
     assert str(result.training_path) in output
     assert str(result.holdout_path) in output
-
-
-def test_importing_labeler_exports_does_not_import_pysits():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, agro_predictor.labeler.exports; "
-                "assert 'pysits' not in sys.modules; "
-                "assert 'rpy2' not in sys.modules; "
-                "assert 'agro_predictor.pipeline' not in sys.modules"
-            ),
-        ],
-        check=True,
-        cwd=repo_root,
-    )

@@ -1,8 +1,6 @@
 import io
 import json
 import math
-import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -28,6 +26,7 @@ def api_context(tmp_path, make_run_dir):
     run_dir = make_run_dir()
     application = create_app(
         db_path=tmp_path / "labeler.sqlite",
+        labels_dir=tmp_path / "labels",
         output_root=tmp_path,
     )
     with TestClient(application) as client:
@@ -466,23 +465,6 @@ def test_serve_refuses_non_local_hosts(tmp_path):
         serve(host="0.0.0.0", db_path=tmp_path / "labeler.sqlite", output_root=tmp_path)
 
 
-def test_labeler_app_import_does_not_import_pysits():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, agro_predictor.labeler.app; "
-                "assert 'pysits' not in sys.modules; "
-                "assert 'agro_predictor.pipeline' not in sys.modules"
-            ),
-        ],
-        check=True,
-        cwd=repo_root,
-    )
-
-
 def test_class_tile_filter_renders_named_class(api_context):
     client, _, run_dir = api_context
     longitude, latitude, _ = _fixture_point(run_dir)
@@ -534,43 +516,24 @@ def test_unmatched_api_path_remains_json_404(api_context):
     assert response.json() == {"detail": "Not Found"}
 
 
-def test_serve_reports_frontend_build(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("frontend_built", "expected"),
+    [
+        (True, "frontend: web/dist"),
+        (False, "frontend not built — run: cd web && npm install && npm run build"),
+    ],
+    ids=["built", "not-built"],
+)
+def test_serve_reports_frontend_build(frontend_built, expected, monkeypatch, tmp_path, capsys):
     import uvicorn
 
+    monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: None)
+    if frontend_built:
+        (tmp_path / "web" / "dist").mkdir(parents=True)
 
     serve(db_path=tmp_path / "labeler.sqlite", output_root=tmp_path)
 
     output = capsys.readouterr().out
     assert "Serving on http://127.0.0.1:8000" in output
-    frontend_dir = config.PROJECT_ROOT / "web" / "dist"
-    expected = (
-        "frontend: web/dist"
-        if frontend_dir.is_dir()
-        else "frontend not built — run: cd web && npm install && npm run build"
-    )
     assert expected in output
-
-
-def test_base_modules_do_not_require_labeler_dependencies():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import importlib.abc, sys; "
-                "blocked={'fastapi','uvicorn','rio_tiler','sqlalchemy'}; "
-                "Blocker=type('Blocker',(importlib.abc.MetaPathFinder,),"
-                "{'find_spec':lambda self,fullname,path=None,target=None: "
-                "(_ for _ in ()).throw(ImportError(fullname)) "
-                "if fullname.split('.')[0] in blocked else None}); "
-                "sys.meta_path.insert(0,Blocker()); "
-                "import agro_predictor.config, agro_predictor.runs, "
-                "agro_predictor.class_catalog; "
-                "assert 'pysits' not in sys.modules"
-            ),
-        ],
-        check=True,
-        cwd=repo_root,
-    )

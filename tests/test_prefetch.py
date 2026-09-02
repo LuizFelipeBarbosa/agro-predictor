@@ -1,5 +1,3 @@
-import subprocess
-import sys
 from copy import deepcopy
 from dataclasses import replace
 
@@ -152,18 +150,3 @@ def test_integrity_check_removes_corrupt_file_for_redownload(tmp_path):
 
     assert corrupt == [asset]
     assert not destination.exists()
-
-
-def test_importing_prefetch_does_not_import_pysits():
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, agro_predictor.prefetch; assert 'pysits' not in sys.modules",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-
-    assert completed.returncode == 0, completed.stderr

@@ -25,6 +25,7 @@ from agro_predictor.labeler.schemas import (
     RunProgressResponse,
     RunSummaryResponse,
 )
+from agro_predictor.labels import load_labels
 
 router = APIRouter()
 
@@ -195,6 +196,7 @@ def build_run_candidates(
             count=body.count,
             min_distance_m=body.min_distance_m,
             classes=None if body.classes is None else tuple(body.classes),
+            exclude_points=load_labels(request.app.state.labels_dir / "labels.csv"),
             seed=body.seed,
             db_path=request.app.state.db_path,
         )

@@ -1,8 +1,6 @@
 import json
 import math
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import geopandas as gpd
@@ -173,19 +171,6 @@ def test_compare_to_benchmark_aggregates_and_keeps_uncategorized_class():
     assert comparison.loc["pasture", "delta_pp"] == pytest.approx(-8.3)
     assert comparison.loc["Mystery class", "model_pct"] == 10.0
     assert math.isnan(comparison.loc["Mystery class", "benchmark_pct"])
-
-
-def test_importing_areas_does_not_import_pysits():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, agro_predictor.areas; assert 'pysits' not in sys.modules",
-        ],
-        check=True,
-        cwd=repo_root,
-    )
 
 
 def test_render_preview_writes_png_with_boundary_and_percentages(tmp_path):

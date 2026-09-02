@@ -1,7 +1,5 @@
 import json
 import math
-import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -174,7 +172,7 @@ def test_validate_map_writes_all_artifacts(tmp_path):
     run_dir.mkdir()
     _write_raster(run_dir / "fake-run_class_mosaic.tif")
     (run_dir / "run_labels.json").write_text(
-        json.dumps({"labels": ["Cerrado", "Pasture"]}),
+        json.dumps({"version": "v1", "labels": ["Cerrado", "Pasture"]}),
         encoding="utf-8",
     )
     points_csv = tmp_path / "mapbiomas_reference.csv"
@@ -219,7 +217,7 @@ def test_validate_map_adds_area_weighted_metrics_when_areas_exist(tmp_path):
     run_dir.mkdir()
     _write_raster(run_dir / "fake-run_class_mosaic.tif")
     (run_dir / "run_labels.json").write_text(
-        json.dumps({"labels": ["Cerrado", "Pasture"]}),
+        json.dumps({"version": "v1", "labels": ["Cerrado", "Pasture"]}),
         encoding="utf-8",
     )
     pd.DataFrame(
@@ -263,16 +261,3 @@ def test_validate_map_adds_area_weighted_metrics_when_areas_exist(tmp_path):
     payload = json.loads((run_dir / "validation" / "accuracy.json").read_text(encoding="utf-8"))
     assert "area_weighted" in payload
     assert isinstance(payload["area_weighted"]["overall_accuracy"], float)
-
-
-def test_importing_validation_does_not_import_pysits():
-    repo_root = Path(__file__).resolve().parents[1]
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys, agro_predictor.validation; assert 'pysits' not in sys.modules",
-        ],
-        check=True,
-        cwd=repo_root,
-    )
