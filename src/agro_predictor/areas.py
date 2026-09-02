@@ -1,8 +1,7 @@
 """Area summaries and previews for classified rasters."""
 
 import json
-import sys
-import traceback
+import logging
 from datetime import date
 from pathlib import Path
 
@@ -19,6 +18,8 @@ from agro_predictor.benchmarks import (
 from agro_predictor.config import CLASS_NAMES, class_style
 from agro_predictor.geo import pixel_area_km2
 
+log = logging.getLogger(__name__)
+
 
 def load_run_legend(run_dir: Path) -> list[dict]:
     """Load the code-to-class legend recorded for a run."""
@@ -26,9 +27,8 @@ def load_run_legend(run_dir: Path) -> list[dict]:
     if labels_path.exists():
         legend = runs.load_manifest(run_dir).legend
     else:
-        print(
-            f"warning: no run manifest found at {labels_path}; using canned classes as fallback",
-            file=sys.stderr,
+        log.warning(
+            f"warning: no run manifest found at {labels_path}; using canned classes as fallback"
         )
         legend = runs.legend_entries(sorted(config.CANNED_CLASSES))
 
@@ -81,7 +81,7 @@ def find_or_build_mosaic(run_dir: Path) -> Path:
             else max(mosaics, key=lambda tif: tif.stat().st_mtime)
         )
         if len(mosaics) > 1:
-            print(f"Multiple mosaics found; using {existing_mosaic.name}")
+            log.info(f"Multiple mosaics found; using {existing_mosaic.name}")
         if not class_tifs or existing_mosaic.stat().st_mtime >= max(
             tif.stat().st_mtime for tif in class_tifs
         ):
@@ -93,7 +93,7 @@ def find_or_build_mosaic(run_dir: Path) -> Path:
         return class_tifs[0]
 
     merge_tiles(class_tifs, mosaic_tif)
-    print(f"Mosaic saved: {mosaic_tif}")
+    log.info(f"Mosaic saved: {mosaic_tif}")
     return mosaic_tif
 
 
@@ -306,7 +306,7 @@ def render_preview(
     fig.tight_layout()
     fig.savefig(path, bbox_inches="tight", dpi=150)
     plt.close(fig)
-    print(f"Preview saved: {path}")
+    log.info(f"Preview saved: {path}")
 
 
 def compute_run_areas(
@@ -374,20 +374,20 @@ def compute_run_areas(
             transform=transform,
             crs=source_crs,
         )
-    except Exception:  # noqa: BLE001 — tabular area outputs remain useful without a preview
-        traceback.print_exc()
-        print("Mosaic/preview failed; open the tif in QGIS instead.")
+    except Exception:  # noqa: BLE001, RUF100 — tabular area outputs remain useful without a preview
+        log.exception("Preview rendering failed")
+        log.warning("Mosaic/preview failed; open the tif in QGIS instead.")
 
     if benchmark:
         comparison = compare_to_benchmark(areas_df, benchmark)
         comparison.to_csv(run_dir / "benchmark_delta.csv", index=False)
-        print(comparison.to_string(index=False))
+        log.info(comparison.to_string(index=False))
 
-    print(areas_df.to_string(index=False))
+    log.info(areas_df.to_string(index=False))
     if state_km2 is not None:
         total_km2 = areas_df.iloc[-1]["km2"]
         difference_pct = (total_km2 - state_km2) / state_km2 * 100
-        print(
+        log.info(
             f"TOTAL: {total_km2:,.2f} km2 vs IBGE reference {state_km2:,.2f} km2 "
             f"({difference_pct:+.2f}% difference)"
         )

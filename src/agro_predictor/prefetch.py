@@ -1,6 +1,7 @@
 """Download BDC imagery into the local MOD13Q1 cache."""
 
 import json
+import logging
 import time
 import urllib.request
 from collections.abc import Sequence
@@ -12,6 +13,8 @@ import rasterio
 
 from agro_predictor.config import BDC_STAC_URL, PROJECT_ROOT, RunConfig
 from agro_predictor.roi import load_roi
+
+log = logging.getLogger(__name__)
 
 DEFAULT_CACHE_DIR = PROJECT_ROOT / "data" / "cache" / "mod13q1"
 
@@ -123,7 +126,7 @@ def filter_assets_to_roi(assets: list[dict], roi) -> list[dict]:
             )
     dropped = sorted(tile for tile, ok in tile_ok.items() if not ok)
     if dropped:
-        print(f"Skipping tile(s) with no ROI overlap: {', '.join(dropped)}")
+        log.info(f"Skipping tile(s) with no ROI overlap: {', '.join(dropped)}")
     return [asset for asset in assets if tile_ok[asset["tile"]]]
 
 
@@ -228,6 +231,10 @@ def _download_asset(asset: dict, destination: Path) -> None:
             partial.replace(destination)
             return
         except Exception as error:  # noqa: BLE001 -- retry transient HTTP and I/O failures
+            log.warning(
+                f"download attempt {attempt}/{DOWNLOAD_ATTEMPTS} for "
+                f"{destination.name} failed: {error}"
+            )
             last_error = error
             if attempt < DOWNLOAD_ATTEMPTS:
                 time.sleep(attempt)
@@ -247,7 +254,7 @@ def _download_missing_assets(assets: list[dict], dest_root: Path) -> None:
         destination = _destination_path(asset, dest_root)
         if _is_cached(asset, destination):
             completed += 1
-            print(f"{completed}/{total}")
+            log.info(f"{completed}/{total}")
         else:
             pending.append((asset, destination))
 
@@ -259,10 +266,10 @@ def _download_missing_assets(assets: list[dict], dest_root: Path) -> None:
         for future in as_completed(futures):
             future.result()
             completed += 1
-            print(f"{completed}/{total}")
+            log.info(f"{completed}/{total}")
 
     if total == 0:
-        print("0/0")
+        log.info("0/0")
 
 
 def _is_readable_geotiff(path: Path) -> bool:
@@ -272,6 +279,7 @@ def _is_readable_geotiff(path: Path) -> bool:
                 return False
             dataset.read(1, window=((0, 1), (0, 1)))
     except Exception:  # noqa: BLE001 -- any raster failure means the cache file is unusable
+        log.warning(f"{path} failed the GeoTIFF readability check")
         return False
     return True
 
@@ -305,7 +313,7 @@ def _remove_corrupt_files(assets: list[dict], dest_root: Path) -> list[dict]:
             continue
         if destination.exists():
             destination.unlink()
-            print(f"Invalid GeoTIFF removed: {destination}")
+            log.warning(f"Invalid GeoTIFF removed: {destination}")
         corrupt.append(asset)
     return corrupt
 
@@ -321,7 +329,7 @@ def prefetch_run(
 
     corrupt = _remove_corrupt_files(assets, dest_root)
     if corrupt:
-        print(f"Retrying {len(corrupt)} invalid GeoTIFF(s)")
+        log.info(f"Retrying {len(corrupt)} invalid GeoTIFF(s)")
         _download_missing_assets(corrupt, dest_root)
 
     still_corrupt = _remove_corrupt_files(corrupt, dest_root)

@@ -1,5 +1,6 @@
 """FastAPI application factory and local-only labeler server."""
 
+import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,6 +24,8 @@ from agro_predictor.labeler.schemas import (
     ImageryDatesResponse,
     TileJSONResponse,
 )
+
+log = logging.getLogger(__name__)
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _ITEM_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
@@ -186,11 +189,11 @@ def serve(
     import uvicorn
 
     frontend_dir = config.PROJECT_ROOT / "web" / "dist"
-    print(f"Serving on http://{host}:{port}")
+    log.info(f"Serving on http://{host}:{port}")
     if frontend_dir.is_dir():
-        print("frontend: web/dist")
+        log.info("frontend: web/dist")
     else:
-        print("frontend not built — run: cd web && npm install && npm run build")
+        log.info("frontend not built — run: cd web && npm install && npm run build")
     uvicorn.run(
         create_app(db_path=Path(db_path), output_root=Path(output_root)),
         host=host,

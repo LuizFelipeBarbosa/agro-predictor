@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from agro_predictor.labeler.imagery.base import (
     ImageryNotFoundError,
     ImageryResult,
 )
+
+log = logging.getLogger(__name__)
 
 COLLECTION = "S2-16D-2"
 
@@ -149,6 +152,7 @@ class BDCSentinelProvider:
             )
             return ImageryResult(dates=dates, warning=None)
         except Exception as error:  # noqa: BLE001 - provider failures must never reach callers
+            log.warning(f"imagery provider request failed: {error}")
             return ImageryResult(dates=(), warning=_warning(error))
 
     def _item(self, item_id: str) -> dict:

@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import math
 import threading
 import time
@@ -775,9 +776,10 @@ def test_unmatched_api_path_remains_json_404(api_context):
     ],
     ids=["built", "not-built"],
 )
-def test_serve_reports_frontend_build(frontend_built, expected, monkeypatch, tmp_path, capsys):
+def test_serve_reports_frontend_build(frontend_built, expected, monkeypatch, tmp_path, caplog):
     import uvicorn
 
+    caplog.set_level(logging.INFO, logger="agro_predictor")
     monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: None)
     if frontend_built:
@@ -785,6 +787,5 @@ def test_serve_reports_frontend_build(frontend_built, expected, monkeypatch, tmp
 
     serve(db_path=tmp_path / "labeler.sqlite", output_root=tmp_path)
 
-    output = capsys.readouterr().out
-    assert "Serving on http://127.0.0.1:8000" in output
-    assert expected in output
+    assert "Serving on http://127.0.0.1:8000" in caplog.text
+    assert expected in caplog.text
