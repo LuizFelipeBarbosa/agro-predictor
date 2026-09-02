@@ -130,8 +130,22 @@ def class_areas(
     """Compute classified pixel counts, areas, and percentages."""
     with rasterio.open(class_tif) as src:
         data = src.read(1)
-        nodata = src.nodata if src.nodata is not None else 255
-        area_per_pixel = pixel_area_km2(src.transform)
+        transform = src.transform
+        nodata = src.nodata
+
+    return class_areas_from_array(data, transform, nodata, legend, state_km2=state_km2)
+
+
+def class_areas_from_array(
+    data: np.ndarray,
+    transform,
+    nodata,
+    legend: list[dict],
+    state_km2: float | None = None,
+) -> pd.DataFrame:
+    """Compute class areas from an in-memory classified raster."""
+    nodata = nodata if nodata is not None else 255
+    area_per_pixel = pixel_area_km2(transform)
 
     valid_values = data[data != nodata]
     counts = np.bincount(valid_values.ravel()) if valid_values.size else np.array([])
@@ -225,6 +239,10 @@ def render_preview(
     path: Path,
     boundary=None,
     areas_df=None,
+    *,
+    data=None,
+    transform=None,
+    crs=None,
 ) -> None:
     """Render a classified GeoTIFF and its legend to a PNG."""
     from matplotlib import colors as mcolors
@@ -232,10 +250,18 @@ def render_preview(
     from matplotlib import pyplot as plt
     from rasterio.transform import array_bounds
 
-    with rasterio.open(class_tif) as src:
-        data = src.read(1)
-        bounds = array_bounds(src.height, src.width, src.transform)
-        raster_crs = src.crs
+    if (data is None) != (transform is None):
+        raise ValueError("data and transform must be provided together")
+    if data is None:
+        with rasterio.open(class_tif) as src:
+            data = src.read(1)
+            transform = src.transform
+            crs = src.crs
+    elif boundary is not None and crs is None:
+        with rasterio.open(class_tif) as src:
+            crs = src.crs
+
+    bounds = array_bounds(data.shape[0], data.shape[1], transform)
 
     ordered_legend = sorted(legend, key=lambda entry: entry["code"])
     colors = [entry["color"] for entry in ordered_legend]
@@ -253,7 +279,7 @@ def render_preview(
         origin="upper",
     )
     if boundary is not None:
-        boundary.to_crs(raster_crs).plot(
+        boundary.to_crs(crs).plot(
             ax=ax,
             edgecolor="black",
             facecolor="none",
@@ -312,11 +338,16 @@ def compute_run_areas(
 
     legend = load_run_legend(run_dir)
     state_km2 = benchmarks.state_area_km2(normalized_state) if normalized_state else None
-    areas_df = class_areas(source_tif, legend, state_km2=state_km2)
+    with rasterio.open(source_tif) as src:
+        data = src.read(1)
+        transform = src.transform
+        nodata = src.nodata
+        source_crs = src.crs
+
+    areas_df = class_areas_from_array(data, transform, nodata, legend, state_km2=state_km2)
     areas_df.to_csv(run_dir / "areas.csv", index=False)
 
-    with rasterio.open(source_tif) as src:
-        source_pixel_area = pixel_area_km2(src.transform)
+    source_pixel_area = pixel_area_km2(transform)
     payload = {
         "run": run_dir.name,
         "source": str(source_tif),
@@ -339,6 +370,9 @@ def compute_run_areas(
             run_dir / "classified_preview.png",
             boundary=boundary,
             areas_df=areas_df,
+            data=data,
+            transform=transform,
+            crs=source_crs,
         )
     except Exception:  # noqa: BLE001 — tabular area outputs remain useful without a preview
         traceback.print_exc()

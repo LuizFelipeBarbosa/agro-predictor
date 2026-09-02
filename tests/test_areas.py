@@ -109,9 +109,27 @@ def test_class_areas_excludes_nodata_and_totals_classified_pixels(tmp_path):
     assert result.iloc[0]["pct_state"] == pytest.approx(
         3 * areas.pixel_area_km2(TRANSFORM) / state_km2 * 100
     )
-    assert result.iloc[-1]["pct_state"] == pytest.approx(
-        result.iloc[-1]["km2"] / state_km2 * 100
+    assert result.iloc[-1]["pct_state"] == pytest.approx(result.iloc[-1]["km2"] / state_km2 * 100)
+
+
+def test_class_areas_from_array_matches_raster_wrapper(tmp_path):
+    raster = _write_raster(tmp_path / "classes.tif")
+    state_km2 = 1.0
+    with rasterio.open(raster) as src:
+        data = src.read(1)
+        transform = src.transform
+        nodata = src.nodata
+
+    expected = areas.class_areas(raster, _legend(), state_km2=state_km2)
+    result = areas.class_areas_from_array(
+        data,
+        transform,
+        nodata,
+        _legend(),
+        state_km2=state_km2,
     )
+
+    pd.testing.assert_frame_equal(result, expected)
 
 
 def test_clip_to_boundary_drops_pixels_outside_rectangle(tmp_path):
@@ -233,3 +251,34 @@ def test_render_preview_writes_png_with_boundary_and_percentages(tmp_path):
     )
 
     assert preview.stat().st_size > 0
+
+
+def test_render_preview_from_array_matches_raster_render(tmp_path):
+    raster = _write_raster(tmp_path / "classes.tif")
+    preview_a = tmp_path / "preview_a.png"
+    preview_b = tmp_path / "preview_b.png"
+    legend = _legend()
+    boundary = _boundary()
+    summary = areas.class_areas(raster, legend)
+
+    areas.render_preview(
+        raster,
+        legend,
+        preview_a,
+        boundary=boundary,
+        areas_df=summary,
+    )
+    with rasterio.open(raster) as src:
+        data = src.read(1)
+        transform = src.transform
+    areas.render_preview(
+        raster,
+        legend,
+        preview_b,
+        boundary=boundary,
+        areas_df=summary,
+        data=data,
+        transform=transform,
+    )
+
+    assert preview_a.read_bytes() == preview_b.read_bytes()

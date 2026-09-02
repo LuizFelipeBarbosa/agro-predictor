@@ -3,6 +3,7 @@
 import json
 import time
 import urllib.request
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlencode
@@ -275,11 +276,32 @@ def _is_readable_geotiff(path: Path) -> bool:
     return True
 
 
+def verify_cached_files(paths: Sequence[Path], *, workers: int = DOWNLOAD_WORKERS) -> list[Path]:
+    """Return the subset of existing paths that fail the GeoTIFF readability check.
+
+    Verifies each unique path at most once (dedupes repeated paths within a
+    single call) and does the checking with a thread pool sized `workers`,
+    since `_is_readable_geotiff` is I/O-bound (rasterio/GDAL open + a small
+    read) and safely parallelizable across independent files.
+    """
+    unique_paths = list(dict.fromkeys(path for path in paths if path.exists()))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        readability = executor.map(_is_readable_geotiff, unique_paths)
+        return [
+            path
+            for path, is_readable in zip(unique_paths, readability, strict=True)
+            if not is_readable
+        ]
+
+
 def _remove_corrupt_files(assets: list[dict], dest_root: Path) -> list[dict]:
+    destinations = [_destination_path(asset, dest_root) for asset in assets]
+    existing = [destination for destination in destinations if destination.exists()]
+    unreadable = set(verify_cached_files(existing))
+
     corrupt = []
-    for asset in assets:
-        destination = _destination_path(asset, dest_root)
-        if destination.exists() and _is_readable_geotiff(destination):
+    for asset, destination in zip(assets, destinations, strict=True):
+        if destination.exists() and destination not in unreadable:
             continue
         if destination.exists():
             destination.unlink()

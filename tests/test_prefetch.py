@@ -1,7 +1,10 @@
 from copy import deepcopy
 from dataclasses import replace
 
+import numpy as np
 import pytest
+import rasterio
+from rasterio.transform import from_origin
 
 from agro_predictor import config, prefetch
 
@@ -150,3 +153,55 @@ def test_integrity_check_removes_corrupt_file_for_redownload(tmp_path):
 
     assert corrupt == [asset]
     assert not destination.exists()
+
+
+def test_verify_cached_files_flags_only_corrupt_geotiff(tmp_path):
+    good = tmp_path / "good.tif"
+    with rasterio.open(
+        good,
+        "w",
+        driver="GTiff",
+        height=1,
+        width=1,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_origin(-54, -20, 0.01, 0.01),
+    ) as dest:
+        dest.write(np.array([[1]], dtype=np.uint8), 1)
+    corrupt = tmp_path / "corrupt.tif"
+    corrupt.write_bytes(b"garbage")
+
+    assert prefetch.verify_cached_files([good, corrupt]) == [corrupt]
+
+
+def test_remove_corrupt_files_verifies_each_existing_path_once(tmp_path, monkeypatch):
+    asset = {
+        "tile": "012010",
+        "band": "NDVI",
+        "date": "2025-09-30",
+        "href": "https://example.test/ndvi.tif",
+        "size": 4,
+    }
+    second_asset = asset | {"band": "EVI"}
+    missing_asset = asset | {"band": "MIR"}
+    first_path = prefetch._destination_path(asset, tmp_path)
+    second_path = prefetch._destination_path(second_asset, tmp_path)
+    first_path.write_bytes(b"data")
+    second_path.write_bytes(b"data")
+    calls = []
+
+    def readable(path):
+        calls.append(path)
+        return True
+
+    monkeypatch.setattr(prefetch, "_is_readable_geotiff", readable)
+
+    corrupt = prefetch._remove_corrupt_files(
+        [asset, asset.copy(), second_asset, missing_asset],
+        tmp_path,
+    )
+
+    assert corrupt == [missing_asset]
+    assert len(calls) == 2
+    assert set(calls) == {first_path, second_path}
