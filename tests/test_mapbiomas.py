@@ -1,6 +1,10 @@
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
+import rasterio
+from affine import Affine
+from rasterio.windows import Window
 from shapely.geometry import box
 
 from agro_predictor import config, mapbiomas
@@ -92,6 +96,7 @@ def test_sample_state_runs_all_extra_region_windows_after_main_loop_stops(
         max_windows=5,
         min_windows=0,
         extra_regions=(extra_region,),
+        use_cache=False,
     )
 
     assert frame.empty
@@ -117,6 +122,7 @@ def test_sample_state_without_extra_regions_scans_only_main_windows(capsys, samp
         "2024-08-28",
         max_windows=4,
         min_windows=4,
+        use_cache=False,
     )
 
     assert frame.empty
@@ -157,6 +163,7 @@ def test_sample_state_opens_requested_stability_years(
         "2001-09-01",
         "2002-08-31",
         max_windows=0,
+        use_cache=False,
         **year_kwargs,
     )
 
@@ -444,3 +451,94 @@ def test_drop_reason_accepts_custom_thresholds():
     pool = [(float(index), 0.0, 0) for index in range(31)]
 
     assert _drop_reason(pool, min_samples=30, min_windows=1) is None
+
+
+def test_stable_blocks_vectorization_preserves_old_output_order_and_values():
+    class FakeRaster:
+        def __init__(self, values):
+            self.values = values
+            self.height, self.width = values.shape
+            self.transform = Affine.translation(-60.0, -10.0) * Affine.scale(0.01, -0.01)
+
+        def index(self, lon, lat):
+            return rasterio.transform.rowcol(self.transform, lon, lat)
+
+        def read(self, band, *, window):
+            assert band == 1
+            row = int(window.row_off)
+            col = int(window.col_off)
+            return self.values[
+                row : row + int(window.height),
+                col : col + int(window.width),
+            ]
+
+        def xy(self, row, col):
+            return rasterio.transform.xy(self.transform, row, col)
+
+    def old_stable_blocks_in_window(new_src, old_src, lon, lat, window_px, class_map):
+        row, col = new_src.index(lon, lat)
+        row = max(0, min(row, new_src.height - window_px))
+        col = max(0, min(col, new_src.width - window_px))
+        window = Window(col, row, window_px, window_px)
+        a_new = new_src.read(1, window=window)
+        a_old = old_src.read(1, window=window)
+
+        side = (window_px // mapbiomas.BLOCK) * mapbiomas.BLOCK
+        blocks_new = a_new[:side, :side].reshape(
+            side // mapbiomas.BLOCK,
+            mapbiomas.BLOCK,
+            side // mapbiomas.BLOCK,
+            mapbiomas.BLOCK,
+        )
+        blocks_old = a_old[:side, :side].reshape(
+            side // mapbiomas.BLOCK,
+            mapbiomas.BLOCK,
+            side // mapbiomas.BLOCK,
+            mapbiomas.BLOCK,
+        )
+        first = blocks_new[:, :1, :, :1]
+        uniform = (blocks_new == first).all(axis=(1, 3)) & (blocks_old == first).all(axis=(1, 3))
+        classes = blocks_new[:, 0, :, 0]
+
+        for class_id, label in class_map.items():
+            for block_row, block_col in zip(
+                *np.nonzero(uniform & (classes == class_id)), strict=True
+            ):
+                center_row = row + block_row * mapbiomas.BLOCK + mapbiomas.BLOCK // 2
+                center_col = col + block_col * mapbiomas.BLOCK + mapbiomas.BLOCK // 2
+                x, y = new_src.xy(center_row, center_col)
+                yield label, (x, y)
+
+    rng = np.random.default_rng(20260902)
+    codes = np.array([3, 4, 5, 12, 15, 39, 62, 99], dtype=np.uint8)
+    block_codes = rng.choice(codes, size=(8, 8))
+    block_codes[0, : len(codes)] = codes
+    new_values = np.repeat(np.repeat(block_codes, mapbiomas.BLOCK, axis=0), mapbiomas.BLOCK, axis=1)
+    old_values = new_values.copy()
+    old_values[mapbiomas.BLOCK + 1, mapbiomas.BLOCK + 1] = 255
+    old_values[5 * mapbiomas.BLOCK + 2, 3 * mapbiomas.BLOCK + 2] = 255
+    class_map = {15: "Pasture", 3: "Forest", 39: "Soybean", 4: "Cerrado", 12: "Grassland"}
+
+    actual = list(
+        mapbiomas._stable_blocks_in_window(
+            FakeRaster(new_values),
+            FakeRaster(old_values),
+            -59.99,
+            -10.01,
+            64,
+            class_map,
+        )
+    )
+    expected = list(
+        old_stable_blocks_in_window(
+            FakeRaster(new_values),
+            FakeRaster(old_values),
+            -59.99,
+            -10.01,
+            64,
+            class_map,
+        )
+    )
+
+    assert actual == expected
+    assert actual

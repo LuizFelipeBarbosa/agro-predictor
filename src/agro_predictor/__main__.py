@@ -130,18 +130,45 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 
 def _cmd_make_samples(args: argparse.Namespace) -> int:
-    from agro_predictor.mapbiomas import sample_state, stability_years_for
+    from agro_predictor.mapbiomas import (
+        class_map_for_state,
+        pool_cache_key,
+        sample_state,
+        stability_years_for,
+        write_sample_sidecar,
+    )
 
     start = args.start or config.CROP_YEAR_START
     end = args.end or config.CROP_YEAR_END
     crop_year_end = config.crop_year_end(end)
+    stability_years = stability_years_for(crop_year_end)
+    extra_regions = tuple(args.extra_bbox or ())
+    seed = 42
+    max_windows = 200
+    window_px = 2048
+    min_windows = 40
+    pool_key = pool_cache_key(
+        args.state,
+        stability_years=stability_years,
+        seed=seed,
+        per_class=args.per_class,
+        max_windows=max_windows,
+        window_px=window_px,
+        min_windows=min_windows,
+        extra_regions=extra_regions,
+    )
     frame = sample_state(
         args.state,
         start,
         end,
         per_class=args.per_class,
-        extra_regions=tuple(args.extra_bbox or ()),
-        stability_years=stability_years_for(crop_year_end),
+        max_windows=max_windows,
+        window_px=window_px,
+        seed=seed,
+        min_windows=min_windows,
+        extra_regions=extra_regions,
+        stability_years=stability_years,
+        use_cache=not args.no_cache,
     )
     if frame.empty:
         print("No usable samples found; try more windows or a larger per-class quota.")
@@ -149,6 +176,16 @@ def _cmd_make_samples(args: argparse.Namespace) -> int:
     dest = config.LABELS_DIR / f"mapbiomas_{args.state.lower()}_{start}_{end}.csv"
     dest.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(dest, index=False)
+    write_sample_sidecar(
+        dest,
+        uf=args.state,
+        stability_years=stability_years,
+        seed=seed,
+        per_class=args.per_class,
+        legend_version=frame.attrs["legend_version"],
+        class_map=class_map_for_state(args.state),
+        pool_key=pool_key,
+    )
     print(f"Wrote {len(frame)} samples: {dest}")
     train_path, _ = _write_sample_split(frame, dest)
     print(
@@ -736,6 +773,11 @@ def _build_parser() -> argparse.ArgumentParser:
     make_samples.add_argument("--start", help="crop-year start (YYYY-MM-DD)")
     make_samples.add_argument("--end", help="crop-year end (YYYY-MM-DD)")
     make_samples.add_argument("--per-class", type=int, default=200)
+    make_samples.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="read MapBiomas rasters even when a matching point cache exists",
+    )
     make_samples.add_argument(
         "--extra-bbox",
         action="append",

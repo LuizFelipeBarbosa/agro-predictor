@@ -12,15 +12,20 @@ footprint (homogeneity). The output CSV feeds sits_get_data, which extracts
 each point's MODIS time series for the requested crop-year window.
 """
 
+import hashlib
+import json
 import os
+from dataclasses import dataclass
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
+import shapely
 from rasterio.windows import Window
-from shapely.geometry import Point
 
+from agro_predictor import config
 from agro_predictor.roi import fetch_state_boundary
 
 # Keep Collection 10 pinned: rotating collections during the historical sweep would
@@ -87,28 +92,96 @@ MIN_CLASS_SAMPLES = 80
 MIN_CLASS_WINDOWS = 3
 
 
-def sample_state(
-    uf: str,
-    start_date: str,
-    end_date: str,
-    per_class: int = 200,
-    max_windows: int = 200,
-    window_px: int = 2048,
-    seed: int = 42,
-    min_windows: int = 40,
-    extra_regions: tuple[ExtraRegion, ...] = (),
-    *,
-    stability_years: tuple[int, int] | None = None,
-) -> pd.DataFrame:
-    """Sample stable, homogeneous MapBiomas points across a state.
+@dataclass(frozen=True)
+class PointPool:
+    """Stable points and RNG state captured after the raster window loop."""
 
-    Returns a sits-ready frame: longitude, latitude, start_date, end_date, label.
-    """
-    years = stability_years if stability_years is not None else STABILITY_YEARS
+    primary: dict[str, list[tuple]]
+    overflow: dict[str, list[tuple]]
+    primary_windows: dict[str, list[int]]
+    rng_state: dict
+    windows_visited: int
+
+
+def pool_cache_key(
+    uf: str,
+    *,
+    stability_years: tuple[int, int],
+    seed: int,
+    per_class: int,
+    max_windows: int,
+    window_px: int,
+    min_windows: int,
+    extra_regions: tuple,
+) -> str:
+    """Return a stable digest of every input that determines a point pool."""
+    inputs = {
+        "uf": uf,
+        "stability_years": stability_years,
+        "seed": seed,
+        "per_class": per_class,
+        "max_windows": max_windows,
+        "window_px": window_px,
+        "min_windows": min_windows,
+        "extra_regions": extra_regions,
+        "mapbiomas_url": MAPBIOMAS_URL,
+        "class_map": sorted(class_map_for_state(uf).items()),
+        "block": BLOCK,
+        "min_class_samples": MIN_CLASS_SAMPLES,
+        "min_class_windows": MIN_CLASS_WINDOWS,
+        "legend_version": LEGEND_VERSION,
+    }
+    canonical = json.dumps(inputs, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def collect_stable_points(
+    uf: str,
+    *,
+    stability_years: tuple[int, int],
+    seed: int,
+    per_class: int,
+    max_windows: int,
+    window_px: int,
+    min_windows: int,
+    extra_regions: tuple[ExtraRegion, ...] = (),
+    use_cache: bool = True,
+    cache_dir: Path | None = None,
+) -> PointPool:
+    """Collect stable points from MapBiomas COG windows, with an optional disk cache."""
+    cache_path = None
+    if use_cache:
+        cache_root = cache_dir or config.LABELS_CACHE_DIR / "mapbiomas_points"
+        key = pool_cache_key(
+            uf,
+            stability_years=stability_years,
+            seed=seed,
+            per_class=per_class,
+            max_windows=max_windows,
+            window_px=window_px,
+            min_windows=min_windows,
+            extra_regions=extra_regions,
+        )
+        cache_path = cache_root / f"{uf}_{key}.json"
+        if cache_path.exists():
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            return PointPool(
+                primary={
+                    label: [tuple(point) for point in points]
+                    for label, points in cached["primary"].items()
+                },
+                overflow={
+                    label: [tuple(point) for point in points]
+                    for label, points in cached["overflow"].items()
+                },
+                primary_windows=cached["primary_windows"],
+                rng_state=cached["rng_state"],
+                windows_visited=cached["windows_visited"],
+            )
+
     class_map = class_map_for_state(uf)
     os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
     boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
-    state_shape = boundary.union_all()
     lon_min, lat_min, lon_max, lat_max = boundary.total_bounds
 
     rng = np.random.default_rng(seed)
@@ -117,7 +190,7 @@ def sample_state(
     primary_windows = {label: set() for label in class_map.values()}
     per_window_cap = max(1, per_class // 5)
 
-    old, new = (rasterio.open(MAPBIOMAS_URL.format(year=year)) for year in years)
+    old, new = (rasterio.open(MAPBIOMAS_URL.format(year=year)) for year in stability_years)
     try:
 
         def _run_window(lon: float, lat: float, window_index: int) -> None:
@@ -163,20 +236,74 @@ def sample_state(
                 lat = rng.uniform(region_lat_min, region_lat_max)
                 _run_window(lon, lat, window_index)
                 window_index += 1
+
+        rng_state = rng.bit_generator.state
     finally:
         old.close()
         new.close()
 
+    pool = PointPool(
+        primary=primary,
+        overflow=overflow,
+        primary_windows={label: sorted(windows) for label, windows in primary_windows.items()},
+        rng_state=rng_state,
+        windows_visited=window_index,
+    )
+    if cache_path is not None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps(
+                {
+                    "primary": pool.primary,
+                    "overflow": pool.overflow,
+                    "primary_windows": pool.primary_windows,
+                    "rng_state": pool.rng_state,
+                    "windows_visited": pool.windows_visited,
+                },
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+    return pool
+
+
+def _points_inside_state(points: list[tuple], state_shape) -> list[tuple]:
+    """Return points strictly inside the state while preserving their order and types."""
+    if not points:
+        return []
+    point_array = np.asarray(points, dtype=object)
+    inside = shapely.contains_xy(
+        state_shape,
+        point_array[:, 0].astype(float, copy=False),
+        point_array[:, 1].astype(float, copy=False),
+    )
+    return [tuple(point) for point in point_array[inside].tolist()]
+
+
+def select_samples(
+    pool: PointPool,
+    uf: str,
+    start_date: str,
+    end_date: str,
+    per_class: int,
+    *,
+    rng: np.random.Generator | None = None,
+) -> pd.DataFrame:
+    """Select sits-ready samples from a collected stable-point pool."""
+    if rng is None:
+        rng = np.random.default_rng()
+
+    boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
+    state_shape = boundary.union_all()
     print(
         "windows per class:",
-        {label: len(windows) for label, windows in primary_windows.items()},
+        {label: len(windows) for label, windows in pool.primary_windows.items()},
     )
+
     rows = []
-    for label, points in primary.items():
-        primary_inside = [point for point in points if state_shape.contains(Point(point[:2]))]
-        overflow_inside = [
-            point for point in overflow[label] if state_shape.contains(Point(point[:2]))
-        ]
+    for label, points in pool.primary.items():
+        primary_inside = _points_inside_state(points, state_shape)
+        overflow_inside = _points_inside_state(pool.overflow[label], state_shape)
         selection_pool, used_overflow = _selection_pool(primary_inside, overflow_inside, per_class)
         deduped_pool = _dedupe_points(selection_pool)
         duplicate_count = len(selection_pool) - len(deduped_pool)
@@ -213,6 +340,71 @@ def sample_state(
     if not frame.empty:
         print("Sampled per class:", frame["label"].value_counts().to_dict())
     return frame
+
+
+def sample_state(
+    uf: str,
+    start_date: str,
+    end_date: str,
+    per_class: int = 200,
+    max_windows: int = 200,
+    window_px: int = 2048,
+    seed: int = 42,
+    min_windows: int = 40,
+    extra_regions: tuple[ExtraRegion, ...] = (),
+    *,
+    stability_years: tuple[int, int] | None = None,
+    use_cache: bool = True,
+) -> pd.DataFrame:
+    """Sample stable, homogeneous MapBiomas points across a state.
+
+    Returns a sits-ready frame: longitude, latitude, start_date, end_date, label.
+    """
+    years = stability_years if stability_years is not None else STABILITY_YEARS
+    pool = collect_stable_points(
+        uf,
+        stability_years=years,
+        seed=seed,
+        per_class=per_class,
+        max_windows=max_windows,
+        window_px=window_px,
+        min_windows=min_windows,
+        extra_regions=extra_regions,
+        use_cache=use_cache,
+    )
+    rng = np.random.default_rng(seed)
+    rng.bit_generator.state = pool.rng_state
+    return select_samples(pool, uf, start_date, end_date, per_class, rng=rng)
+
+
+def write_sample_sidecar(
+    csv_path: Path,
+    *,
+    uf: str,
+    stability_years: tuple[int, int],
+    seed: int,
+    per_class: int,
+    legend_version: str,
+    class_map: dict[int, str],
+    pool_key: str,
+) -> Path:
+    """Write sample provenance beside a CSV and return the metadata path."""
+    sidecar_path = Path(f"{csv_path}.meta.json")
+    # JSON object keys are strings, so class IDs are stringified by json.dumps.
+    metadata = {
+        "uf": uf,
+        "stability_years": stability_years,
+        "seed": seed,
+        "per_class": per_class,
+        "legend_version": legend_version,
+        "class_map": class_map,
+        "pool_key": pool_key,
+    }
+    sidecar_path.write_text(
+        f"{json.dumps(metadata, indent=2, sort_keys=True)}\n",
+        encoding="utf-8",
+    )
+    return sidecar_path
 
 
 def _should_stop(
@@ -327,9 +519,20 @@ def _stable_blocks_in_window(
     uniform = (blocks_new == first).all(axis=(1, 3)) & (blocks_old == first).all(axis=(1, 3))
     classes = blocks_new[:, 0, :, 0]
 
+    block_rows, block_cols = np.nonzero(uniform)
+    class_ids = classes[block_rows, block_cols]
+    mapped_codes = np.fromiter(class_map, dtype=classes.dtype, count=len(class_map))
+    mapped = np.isin(class_ids, mapped_codes)
+    block_rows = block_rows[mapped]
+    block_cols = block_cols[mapped]
+    class_ids = class_ids[mapped]
+
+    center_rows = row + block_rows * BLOCK + BLOCK // 2
+    center_cols = col + block_cols * BLOCK + BLOCK // 2
+    xs, ys = rasterio.transform.xy(new_src.transform, center_rows, center_cols)
+    xs = np.asarray(xs)
+    ys = np.asarray(ys)
     for class_id, label in class_map.items():
-        for br, bc in zip(*np.nonzero(uniform & (classes == class_id)), strict=True):
-            center_row = row + br * BLOCK + BLOCK // 2
-            center_col = col + bc * BLOCK + BLOCK // 2
-            x, y = new_src.xy(center_row, center_col)
+        class_matches = class_ids == class_id
+        for x, y in zip(xs[class_matches], ys[class_matches], strict=True):
             yield label, (x, y)
