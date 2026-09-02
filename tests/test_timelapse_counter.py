@@ -1,5 +1,6 @@
 import argparse
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -212,6 +213,55 @@ def test_build_baseline_averages_only_valid_pixels(grid):
     assert contributing_years[0, 2] == 1
     assert mad[0, 2] == grid.nodata
     assert p75[0, 2] == grid.nodata
+
+
+def test_stack_statistics_matches_numpy_nan_reference():
+    rng = np.random.default_rng(20260902)
+    nodata = -3000
+    values = rng.integers(-2000, 8000, size=(5, 37, 53), dtype=np.int16)
+    values[rng.random(values.shape) < 0.3] = nodata
+
+    tied_values = np.array([123, 123, 456, 789, 789], dtype=np.int16)
+    for valid_count in range(6):
+        values[:, 0, valid_count] = nodata
+        values[:valid_count, 0, valid_count] = tied_values[:valid_count]
+
+    expected_count = np.count_nonzero(values != nodata, axis=0).astype(np.uint8)
+    assert set(np.unique(expected_count)) == set(range(6))
+
+    nan_stack = values.astype(np.float32)
+    nan_stack[nan_stack == nodata] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        expected_mean = np.nanmean(nan_stack, axis=0)
+        median = np.nanmedian(nan_stack, axis=0)
+        expected_p75 = np.nanpercentile(nan_stack, 75, axis=0)
+        expected_mad = np.nanmedian(np.abs(nan_stack - median), axis=0)
+    expected_mad[expected_count < 2] = np.nan
+    expected_p75[expected_count < 2] = np.nan
+
+    count, mean, mad, p75 = counter._stack_statistics(values, nodata)
+
+    assert count.dtype == np.uint8
+    assert mean.dtype == np.float32
+    assert mad.dtype == np.float32
+    assert p75.dtype == np.float32
+    np.testing.assert_array_equal(count, expected_count)
+    mean_missing = expected_count == 0
+    dispersion_missing = expected_count < 2
+    np.testing.assert_array_equal(np.isnan(expected_mean), mean_missing)
+    np.testing.assert_array_equal(np.isnan(mean), np.isnan(expected_mean))
+    np.testing.assert_array_equal(np.isnan(expected_mad), dispersion_missing)
+    np.testing.assert_array_equal(np.isnan(mad), np.isnan(expected_mad))
+    np.testing.assert_array_equal(np.isnan(expected_p75), dispersion_missing)
+    np.testing.assert_array_equal(np.isnan(p75), np.isnan(expected_p75))
+    np.testing.assert_allclose(mean[~mean_missing], expected_mean[~mean_missing], rtol=0, atol=1e-4)
+    np.testing.assert_allclose(
+        mad[~dispersion_missing], expected_mad[~dispersion_missing], rtol=0, atol=1e-4
+    )
+    np.testing.assert_allclose(
+        p75[~dispersion_missing], expected_p75[~dispersion_missing], rtol=0, atol=1e-4
+    )
 
 
 def test_build_baseline_skips_missing_year_and_uses_available_sources(grid, capsys):

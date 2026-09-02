@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import warnings
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -146,6 +145,76 @@ def _baseline_profile(grid: GridSpec, *, dtype: str, nodata: int | None) -> dict
     }
 
 
+def _stack_statistics(
+    values: np.ndarray,
+    nodata: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return valid count, mean, MAD, and p75 arrays for a stack with nodata values.
+
+    The input has shape ``(layers, rows, columns)``. Counts are ``uint8`` and
+    the other outputs are ``float32``. Mean is NaN for empty pixels, while MAD
+    and p75 are NaN for pixels with fewer than two valid layers.
+    """
+    values = values.astype(np.float32, copy=False)
+    valid = values != nodata
+    count = np.count_nonzero(valid, axis=0).astype(np.uint8)
+    safe_count = np.maximum(count, 1)
+
+    mean = np.sum(values, axis=0, dtype=np.float32, where=valid)
+    np.divide(mean, safe_count, out=mean)
+    mean[count == 0] = np.nan
+
+    np.logical_not(valid, out=valid)
+    values[valid] = np.inf
+    del valid
+    sorted_values = np.sort(values, axis=0)
+
+    median_lo = safe_count - 1
+    median_lo //= 2
+    median_hi = count // 2
+    median = np.take_along_axis(sorted_values, median_lo[None], axis=0)[0]
+    median_upper = np.take_along_axis(sorted_values, median_hi[None], axis=0)[0]
+    np.add(median, median_upper, out=median)
+    median *= np.float32(0.5)
+    median[count == 0] = 0
+    del median_upper
+
+    position = count.astype(np.float32)
+    position -= 1
+    np.maximum(position, 0, out=position)
+    position *= np.float32(0.75)
+    p75_lo = np.floor(position).astype(np.uint8)
+    fraction = position - p75_lo
+    last_valid = safe_count - 1
+    p75_hi = p75_lo.copy()
+    p75_hi += 1
+    np.minimum(p75_hi, last_valid, out=p75_hi)
+    p75 = np.take_along_axis(sorted_values, p75_lo[None], axis=0)[0]
+    p75_upper = np.take_along_axis(sorted_values, p75_hi[None], axis=0)[0]
+    no_values = count == 0
+    p75[no_values] = 0
+    p75_upper[no_values] = 0
+    np.subtract(p75_upper, p75, out=p75_upper)
+    p75_upper *= fraction
+    np.add(p75, p75_upper, out=p75)
+    p75[count < 2] = np.nan
+    del fraction, last_valid, no_values, p75_hi, p75_lo, p75_upper, position, safe_count
+    del sorted_values
+
+    deviations = np.empty_like(values)
+    np.subtract(values, median[None], out=deviations)
+    np.abs(deviations, out=deviations)
+    del median, values
+    deviations.sort(axis=0)
+    mad = np.take_along_axis(deviations, median_lo[None], axis=0)[0]
+    mad_upper = np.take_along_axis(deviations, median_hi[None], axis=0)[0]
+    np.add(mad, mad_upper, out=mad)
+    mad *= np.float32(0.5)
+    mad[count < 2] = np.nan
+
+    return count, mean, mad, p75
+
+
 def _write_baseline_month(
     calendar_month: str,
     source_paths: list[Path],
@@ -184,17 +253,7 @@ def _write_baseline_month(
                 stack_values = np.empty((len(sources), rows, grid.width), dtype=np.float32)
                 for index, source in enumerate(sources):
                     stack_values[index] = source.read(1, window=read_window)
-                stack_values[stack_values == grid.nodata] = np.nan
-                counts = np.count_nonzero(~np.isnan(stack_values), axis=0).astype(np.uint8)
-
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", category=RuntimeWarning)
-                    mean = np.nanmean(stack_values, axis=0)
-                    median = np.nanmedian(stack_values, axis=0)
-                    p75 = np.nanpercentile(stack_values, 75, axis=0)
-                    np.subtract(stack_values, median, out=stack_values)
-                    np.abs(stack_values, out=stack_values)
-                    mad = np.nanmedian(stack_values, axis=0)
+                counts, mean, mad, p75 = _stack_statistics(stack_values, grid.nodata)
 
                 mean_output = np.full((rows, grid.width), grid.nodata, dtype=np.int16)
                 has_mean = counts > 0
