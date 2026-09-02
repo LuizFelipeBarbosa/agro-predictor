@@ -41,82 +41,150 @@ def spatial_train_holdout_split(
         df["latitude"].to_numpy(dtype=float),
         cell_deg,
     )
-    row_cells = list(zip(longitudes, latitudes, strict=True))
+    cell_keys = np.column_stack((longitudes, latitudes))
+    unique_cells, cell_index = np.unique(cell_keys, axis=0, return_inverse=True)
+    cell_index = np.asarray(cell_index).reshape(-1)
+    cell_counts = np.bincount(cell_index, minlength=len(unique_cells))
 
-    cell_rows: dict[tuple[int, int], list[int]] = {}
-    for row_position, cell in enumerate(row_cells):
-        cell_rows.setdefault(cell, []).append(row_position)
-
-    cells = sorted(cell_rows)
-    shuffled_cells = [
-        cells[position] for position in np.random.default_rng(seed).permutation(len(cells))
-    ]
-    holdout_cells: set[tuple[int, int]] = set()
+    shuffled_cells = np.random.default_rng(seed).permutation(len(unique_cells))
+    holdout_cell = np.zeros(len(unique_cells), dtype=bool)
     holdout_count = 0
     holdout_target = holdout_fraction * len(df)
-    for cell in shuffled_cells:
+    for cell_id in shuffled_cells:
         if holdout_count >= holdout_target:
             break
-        holdout_cells.add(cell)
-        holdout_count += len(cell_rows[cell])
+        holdout_cell[cell_id] = True
+        holdout_count += cell_counts[cell_id]
 
     labels = df["label"].to_numpy()
     label_counts = df["label"].value_counts().to_dict()
     eligible_labels = sorted(label for label, count in label_counts.items() if count >= 5)
     label_positions = {label: labels == label for label in eligible_labels}
-    label_cells = {
-        label: {row_cells[position] for position in np.flatnonzero(label_positions[label])}
-        for label in eligible_labels
+    label_cell_counts = {
+        label: np.bincount(cell_index[positions], minlength=len(unique_cells))
+        for label, positions in label_positions.items()
     }
+    label_cells = {label: np.flatnonzero(counts) for label, counts in label_cell_counts.items()}
     point_assignments = np.full(len(df), -1, dtype=np.int8)
     point_level_labels = set()
 
-    def current_holdout_mask(
-        cells_in_holdout: set[tuple[int, int]],
-    ) -> np.ndarray:
-        mask = np.fromiter(
-            (cell in cells_in_holdout for cell in row_cells),
-            dtype=bool,
-            count=len(df),
-        )
-        overridden = point_assignments >= 0
-        mask[overridden] = point_assignments[overridden].astype(bool)
-        return mask
+    _ensure_each_label_split(
+        eligible_labels,
+        label_positions,
+        label_cells,
+        label_cell_counts,
+        cell_index,
+        cell_counts,
+        holdout_cell,
+        point_assignments,
+        point_level_labels,
+        holdout_fraction,
+        seed,
+    )
 
-    def assign_point_level(label: str) -> None:
-        row_positions = np.flatnonzero(label_positions[label])
-        fallback_seed = int.from_bytes(
-            hashlib.sha256(f"{seed}:{label}".encode()).digest()[:8], "little"
-        )
-        shuffled_positions = np.random.default_rng(fallback_seed).permutation(row_positions)
-        holdout_size = max(
-            1, min(len(row_positions) - 1, round(holdout_fraction * len(row_positions)))
-        )
-        point_assignments[row_positions] = 0
-        point_assignments[shuffled_positions[:holdout_size]] = 1
-        point_level_labels.add(label)
+    _apply_label_split_guards(
+        eligible_labels,
+        label_counts,
+        label_positions,
+        label_cells,
+        cell_index,
+        holdout_cell,
+        point_assignments,
+        point_level_labels,
+        holdout_fraction,
+        seed,
+        min_holdout_cells,
+        max_cell_share,
+        min_train_share,
+        concentrated_train_share,
+        concentrated_cells,
+    )
 
+    _apply_class_share_guard(
+        eligible_labels,
+        label_positions,
+        cell_index,
+        holdout_cell,
+        point_assignments,
+        point_level_labels,
+        holdout_fraction,
+        seed,
+        max_class_share,
+    )
+
+    holdout_mask = _current_holdout_mask(holdout_cell, cell_index, point_assignments)
+    for label in sorted(label_counts):
+        count = label_counts[label]
+        if count < 5:
+            print(f"{label}: only {count} points (<5); keeping all in train")
+            holdout_mask[labels == label] = False
+
+    train_df = df.loc[~holdout_mask].reset_index(drop=True)
+    holdout_df = df.loc[holdout_mask].reset_index(drop=True)
+    return train_df, holdout_df
+
+
+def _current_holdout_mask(
+    holdout_cell: np.ndarray,
+    cell_index: np.ndarray,
+    point_assignments: np.ndarray,
+) -> np.ndarray:
+    holdout_mask = holdout_cell[cell_index].copy()
+    overridden = point_assignments >= 0
+    holdout_mask[overridden] = point_assignments[overridden].astype(bool)
+    return holdout_mask
+
+
+def _point_level_assignment(
+    label: str,
+    label_positions: dict[str, np.ndarray],
+    point_assignments: np.ndarray,
+    point_level_labels: set[str],
+    holdout_fraction: float,
+    seed: int,
+) -> None:
+    row_positions = np.flatnonzero(label_positions[label])
+    fallback_seed = int.from_bytes(
+        hashlib.sha256(f"{seed}:{label}".encode()).digest()[:8], "little"
+    )
+    shuffled_positions = np.random.default_rng(fallback_seed).permutation(row_positions)
+    holdout_size = max(1, min(len(row_positions) - 1, round(holdout_fraction * len(row_positions))))
+    point_assignments[row_positions] = 0
+    point_assignments[shuffled_positions[:holdout_size]] = 1
+    point_level_labels.add(label)
+
+
+def _ensure_each_label_split(
+    eligible_labels: list[str],
+    label_positions: dict[str, np.ndarray],
+    label_cells: dict[str, np.ndarray],
+    label_cell_counts: dict[str, np.ndarray],
+    cell_index: np.ndarray,
+    cell_counts: np.ndarray,
+    holdout_cell: np.ndarray,
+    point_assignments: np.ndarray,
+    point_level_labels: set[str],
+    holdout_fraction: float,
+    seed: int,
+) -> None:
+    """Keep every eligible label represented on both sides of the split."""
     for label in eligible_labels:
-        holdout_mask = current_holdout_mask(holdout_cells)
+        holdout_mask = _current_holdout_mask(holdout_cell, cell_index, point_assignments)
         positions = label_positions[label]
         in_holdout = bool(holdout_mask[positions].any())
         in_train = bool((~holdout_mask[positions]).any())
         if in_holdout and in_train:
             continue
 
-        candidate_cells = (
-            label_cells[label] - holdout_cells
-            if not in_holdout
-            else label_cells[label] & holdout_cells
-        )
+        cells_for_label = label_cells[label]
+        candidate_cells = cells_for_label[
+            ~holdout_cell[cells_for_label] if not in_holdout else holdout_cell[cells_for_label]
+        ]
         candidate_ranks = []
-        for cell in candidate_cells:
-            trial_holdout_cells = set(holdout_cells)
-            if not in_holdout:
-                trial_holdout_cells.add(cell)
-            else:
-                trial_holdout_cells.remove(cell)
-            trial_mask = current_holdout_mask(trial_holdout_cells)
+        for cell_id in candidate_cells:
+            trial_holdout_cell = holdout_cell.copy()
+            trial_holdout_cell[cell_id] = not in_holdout
+            trial_mask = _current_holdout_mask(trial_holdout_cell, cell_index, point_assignments)
             if not (trial_mask[positions].any() and (~trial_mask[positions]).any()):
                 continue
 
@@ -137,29 +205,52 @@ def spatial_train_holdout_split(
             if not safe:
                 continue
 
-            class_count = sum(labels[position] == label for position in cell_rows[cell])
-            other_count = len(cell_rows[cell]) - class_count
-            candidate_ranks.append(((-class_count, other_count, cell), cell))
+            class_count = label_cell_counts[label][cell_id]
+            other_count = cell_counts[cell_id] - class_count
+            candidate_ranks.append(((-class_count, other_count, cell_id), cell_id))
 
         if candidate_ranks:
             _, best_cell = min(candidate_ranks)
-            if not in_holdout:
-                holdout_cells.add(best_cell)
-            else:
-                holdout_cells.remove(best_cell)
+            holdout_cell[best_cell] = not in_holdout
             continue
 
-        assign_point_level(label)
+        _point_level_assignment(
+            label,
+            label_positions,
+            point_assignments,
+            point_level_labels,
+            holdout_fraction,
+            seed,
+        )
         print(
             f"spatial independence not achieved for {label}: all points in "
             f"{len(label_cells[label])} cell(s); using point-level split"
         )
 
+
+def _apply_label_split_guards(
+    eligible_labels: list[str],
+    label_counts: dict[str, int],
+    label_positions: dict[str, np.ndarray],
+    label_cells: dict[str, np.ndarray],
+    cell_index: np.ndarray,
+    holdout_cell: np.ndarray,
+    point_assignments: np.ndarray,
+    point_level_labels: set[str],
+    holdout_fraction: float,
+    seed: int,
+    min_holdout_cells: int,
+    max_cell_share: float,
+    min_train_share: float,
+    concentrated_train_share: float,
+    concentrated_cells: int,
+) -> None:
+    """Fall back when a label's spatial split is too concentrated or unbalanced."""
     for label in eligible_labels:
         if label in point_level_labels:
             continue
 
-        holdout_mask = current_holdout_mask(holdout_cells)
+        holdout_mask = _current_holdout_mask(holdout_cell, cell_index, point_assignments)
         positions = label_positions[label]
         holdout_positions = np.flatnonzero(positions & holdout_mask)
         holdout_count = len(holdout_positions)
@@ -174,14 +265,14 @@ def spatial_train_holdout_split(
         ):
             reason = f"train share {train_share:.2f} < {concentrated_train_share:.2f}"
 
-        holdout_cell_counts: dict[tuple[int, int], int] = {}
-        for position in holdout_positions:
-            cell = row_cells[position]
-            holdout_cell_counts[cell] = holdout_cell_counts.get(cell, 0) + 1
-        if reason is None and len(holdout_cell_counts) < min_holdout_cells:
-            reason = f"holdout spans {len(holdout_cell_counts)} cell(s) (<{min_holdout_cells})"
+        cell_holdout_counts = np.bincount(
+            cell_index[holdout_positions], minlength=len(holdout_cell)
+        )
+        nonempty_cell_counts = cell_holdout_counts[cell_holdout_counts > 0]
+        if reason is None and len(nonempty_cell_counts) < min_holdout_cells:
+            reason = f"holdout spans {len(nonempty_cell_counts)} cell(s) (<{min_holdout_cells})"
         if reason is None:
-            largest_cell_share = max(holdout_cell_counts.values()) / holdout_count
+            largest_cell_share = nonempty_cell_counts.max() / holdout_count
             if largest_cell_share > max_cell_share:
                 reason = (
                     f"one cell holds {largest_cell_share:.2f} of holdout (>{max_cell_share:.2f})"
@@ -192,10 +283,30 @@ def spatial_train_holdout_split(
                 f"split guard violated for {label}: {train_count} train / "
                 f"{holdout_count} holdout ({reason}); using point-level split"
             )
-            assign_point_level(label)
+            _point_level_assignment(
+                label,
+                label_positions,
+                point_assignments,
+                point_level_labels,
+                holdout_fraction,
+                seed,
+            )
 
+
+def _apply_class_share_guard(
+    eligible_labels: list[str],
+    label_positions: dict[str, np.ndarray],
+    cell_index: np.ndarray,
+    holdout_cell: np.ndarray,
+    point_assignments: np.ndarray,
+    point_level_labels: set[str],
+    holdout_fraction: float,
+    seed: int,
+    max_class_share: float,
+) -> None:
+    """Fall back when one label occupies too much of the complete holdout."""
     for label in eligible_labels:
-        holdout_mask = current_holdout_mask(holdout_cells)
+        holdout_mask = _current_holdout_mask(holdout_cell, cell_index, point_assignments)
         total_holdout = int(holdout_mask.sum())
         label_holdout = int((holdout_mask & label_positions[label]).sum())
         class_share = label_holdout / total_holdout
@@ -207,18 +318,14 @@ def spatial_train_holdout_split(
             f"holdout points ({class_share:.2f} > {max_class_share:.2f}); using "
             "point-level split"
         )
-        assign_point_level(label)
-
-    holdout_mask = current_holdout_mask(holdout_cells)
-    for label in sorted(label_counts):
-        count = label_counts[label]
-        if count < 5:
-            print(f"{label}: only {count} points (<5); keeping all in train")
-            holdout_mask[labels == label] = False
-
-    train_df = df.loc[~holdout_mask].reset_index(drop=True)
-    holdout_df = df.loc[holdout_mask].reset_index(drop=True)
-    return train_df, holdout_df
+        _point_level_assignment(
+            label,
+            label_positions,
+            point_assignments,
+            point_level_labels,
+            holdout_fraction,
+            seed,
+        )
 
 
 def load_labels(path: Path = LABELS_CSV_PATH) -> pd.DataFrame:
@@ -384,9 +491,20 @@ def upsert_labels(frame: pd.DataFrame, path: Path = LABELS_CSV_PATH) -> int:
 
     existing = load_labels(path).loc[:, _ALL_COLUMNS]
 
-    rows_by_key = {_dedupe_key(row): row for _, row in existing.iterrows()}
-    for _, row in incoming.iterrows():
-        rows_by_key[_dedupe_key(row)] = row
+    rows_by_key = dict(
+        zip(
+            _dedupe_keys(existing),
+            existing.itertuples(index=False, name=None),
+            strict=True,
+        )
+    )
+    rows_by_key.update(
+        zip(
+            _dedupe_keys(incoming),
+            incoming.itertuples(index=False, name=None),
+            strict=True,
+        )
+    )
 
     merged = pd.DataFrame(rows_by_key.values(), columns=_ALL_COLUMNS)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -400,6 +518,23 @@ def _dedupe_key(row: pd.Series) -> tuple[float, float, str, str]:
         round(float(row["latitude"]), 6),
         str(row["start_date"]),
         str(row["end_date"]),
+    )
+
+
+def _dedupe_keys(frame: pd.DataFrame) -> list[tuple[float, float, str, str]]:
+    """Return spatial-period dedupe keys for every row in ``frame``."""
+    longitudes = np.char.mod("%.6f", frame["longitude"].to_numpy(dtype=float)).astype(float)
+    latitudes = np.char.mod("%.6f", frame["latitude"].to_numpy(dtype=float)).astype(float)
+    start_dates = frame["start_date"].astype(str).tolist()
+    end_dates = frame["end_date"].astype(str).tolist()
+    return list(
+        zip(
+            longitudes.tolist(),
+            latitudes.tolist(),
+            start_dates,
+            end_dates,
+            strict=True,
+        )
     )
 
 
@@ -444,8 +579,8 @@ def holdout_conflicts(
     if train.empty or holdout.empty:
         return {"exact_keys": 0, "shared_cells": 0, "shared_cell_points": 0}
 
-    train_keys = {_dedupe_key(row) for _, row in train.iterrows()}
-    holdout_keys = {_dedupe_key(row) for _, row in holdout.iterrows()}
+    train_keys = set(_dedupe_keys(train))
+    holdout_keys = set(_dedupe_keys(holdout))
 
     def row_cells(frame: pd.DataFrame) -> list[tuple[int, int]]:
         longitudes, latitudes = geo.grid_cells(
@@ -517,13 +652,15 @@ def merge_training_points(
     if filtered_human.empty:
         deduped_human = filtered_human.loc[:, LABELS_SCHEMA].copy()
     else:
-        human_keys = filtered_human.apply(_dedupe_key, axis=1)
+        human_keys = pd.Series(
+            _dedupe_keys(filtered_human), index=filtered_human.index, dtype=object
+        )
         deduped_human = filtered_human.loc[
             ~human_keys.duplicated(keep="last"), LABELS_SCHEMA
         ].copy()
 
-    deduped_human_keys = {_dedupe_key(row) for _, row in deduped_human.iterrows()}
-    base_keys = base.apply(_dedupe_key, axis=1)
+    deduped_human_keys = set(_dedupe_keys(deduped_human))
+    base_keys = pd.Series(_dedupe_keys(base), index=base.index, dtype=object)
     kept_base = base.loc[~base_keys.isin(deduped_human_keys), LABELS_SCHEMA]
     merged = canonical_frame(pd.concat([kept_base, deduped_human], ignore_index=True))
 

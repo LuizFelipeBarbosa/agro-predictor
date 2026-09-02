@@ -1,5 +1,6 @@
 import re
 from datetime import date
+from io import StringIO
 
 import numpy as np
 import pandas as pd
@@ -9,6 +10,8 @@ from agro_predictor import config
 from agro_predictor.labels import (
     LABELS_SCHEMA,
     PROVENANCE_COLUMNS,
+    _dedupe_key,
+    _dedupe_keys,
     add_label,
     canonical_frame,
     extraction_cache_key,
@@ -517,3 +520,88 @@ def test_spatial_split_fallback_is_deterministic():
 
     pd.testing.assert_frame_equal(first_train, second_train)
     pd.testing.assert_frame_equal(first_holdout, second_holdout)
+
+
+def test_dedupe_keys_match_row_level_keys():
+    frame = pd.DataFrame(
+        {
+            "longitude": [12.3456789, -54.5000004, -0.0000004, -74.9999985],
+            "latitude": [-9.8765432, -20.5000006, 0.0000004, -9.9999985],
+            "start_date": ["2023-09-14", "2024-09-14", "2025-09-14", "2026-09-14"],
+            "end_date": ["2024-08-31", "2025-08-31", "2026-08-31", "2027-08-31"],
+        },
+        index=[4, 2, 9, 1],
+    )
+
+    expected = [_dedupe_key(row) for _, row in frame.iterrows()]
+
+    assert _dedupe_keys(frame) == expected
+
+
+def test_spatial_split_matches_pre_refactor_golden_csv_bytes():
+    fixture_csv = """longitude,latitude,start_date,end_date,label
+-70.450,-9.250,2025-09-14,2026-08-10,Alpha
+-70.449,-9.249,2025-09-14,2026-08-10,Alpha
+-70.448,-9.248,2025-09-14,2026-08-10,Alpha
+-70.447,-9.247,2025-09-14,2026-08-10,Alpha
+-70.446,-9.246,2025-09-14,2026-08-10,Alpha
+-70.445,-9.245,2025-09-14,2026-08-10,Alpha
+-70.400,-9.250,2025-09-14,2026-08-10,Beta
+-70.399,-9.249,2025-09-14,2026-08-10,Beta
+-70.398,-9.248,2025-09-14,2026-08-10,Beta
+-70.397,-9.247,2025-09-14,2026-08-10,Beta
+-70.396,-9.246,2025-09-14,2026-08-10,Beta
+-70.395,-9.245,2025-09-14,2026-08-10,Beta
+-45.250,-9.250,2025-09-14,2026-08-10,Gamma
+-45.249,-9.249,2025-09-14,2026-08-10,Gamma
+-45.248,-9.248,2025-09-14,2026-08-10,Gamma
+-44.750,-9.250,2025-09-14,2026-08-10,Gamma
+-44.749,-9.249,2025-09-14,2026-08-10,Gamma
+-44.748,-9.248,2025-09-14,2026-08-10,Gamma
+-45.200,-9.250,2025-09-14,2026-08-10,Delta
+-45.199,-9.249,2025-09-14,2026-08-10,Delta
+-45.198,-9.248,2025-09-14,2026-08-10,Delta
+-44.700,-9.250,2025-09-14,2026-08-10,Delta
+-44.699,-9.249,2025-09-14,2026-08-10,Delta
+-44.698,-9.248,2025-09-14,2026-08-10,Delta
+-50.250,-9.250,2025-09-14,2026-08-10,Rare
+-50.249,-9.249,2025-09-14,2026-08-10,Rare
+-50.248,-9.248,2025-09-14,2026-08-10,Rare
+"""
+    expected_train_csv = """longitude,latitude,start_date,end_date,label
+-70.449,-9.249,2025-09-14,2026-08-10,Alpha
+-70.448,-9.248,2025-09-14,2026-08-10,Alpha
+-70.447,-9.247,2025-09-14,2026-08-10,Alpha
+-70.446,-9.246,2025-09-14,2026-08-10,Alpha
+-70.445,-9.245,2025-09-14,2026-08-10,Alpha
+-70.4,-9.25,2025-09-14,2026-08-10,Beta
+-70.399,-9.249,2025-09-14,2026-08-10,Beta
+-70.398,-9.248,2025-09-14,2026-08-10,Beta
+-70.397,-9.247,2025-09-14,2026-08-10,Beta
+-70.396,-9.246,2025-09-14,2026-08-10,Beta
+-45.25,-9.25,2025-09-14,2026-08-10,Gamma
+-45.249,-9.249,2025-09-14,2026-08-10,Gamma
+-45.248,-9.248,2025-09-14,2026-08-10,Gamma
+-44.75,-9.25,2025-09-14,2026-08-10,Gamma
+-44.749,-9.249,2025-09-14,2026-08-10,Gamma
+-45.199,-9.249,2025-09-14,2026-08-10,Delta
+-45.198,-9.248,2025-09-14,2026-08-10,Delta
+-44.7,-9.25,2025-09-14,2026-08-10,Delta
+-44.699,-9.249,2025-09-14,2026-08-10,Delta
+-44.698,-9.248,2025-09-14,2026-08-10,Delta
+-50.25,-9.25,2025-09-14,2026-08-10,Rare
+-50.249,-9.249,2025-09-14,2026-08-10,Rare
+-50.248,-9.248,2025-09-14,2026-08-10,Rare
+"""
+    expected_holdout_csv = """longitude,latitude,start_date,end_date,label
+-70.45,-9.25,2025-09-14,2026-08-10,Alpha
+-70.395,-9.245,2025-09-14,2026-08-10,Beta
+-44.748,-9.248,2025-09-14,2026-08-10,Gamma
+-45.2,-9.25,2025-09-14,2026-08-10,Delta
+"""
+
+    frame = pd.read_csv(StringIO(fixture_csv))
+    train, holdout = spatial_train_holdout_split(frame, seed=19)
+
+    assert train.to_csv(index=False).encode() == expected_train_csv.encode()
+    assert holdout.to_csv(index=False).encode() == expected_holdout_csv.encode()
