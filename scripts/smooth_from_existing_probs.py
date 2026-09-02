@@ -61,7 +61,12 @@ window_size <- suppressWarnings(as.numeric(args[[9]]))
 neigh_fraction <- suppressWarnings(as.numeric(args[[10]]))
 smoothness <- suppressWarnings(as.numeric(args[[11]]))
 
-label_names <- sits_labels(readRDS(file.path(out, "model.rds")))
+if (!(operation %in% c("smooth_label", "label"))) {
+    stop("unknown operation: ", operation)
+}
+
+model <- readRDS(file.path(out, "model.rds"))
+label_names <- sits_labels(model)
 colors <- sits_colors()
 label_colors <- colors$color[match(label_names, colors$name)]
 missing_colors <- which(is.na(label_colors))
@@ -71,27 +76,29 @@ if (length(missing_colors) > 0) {
     )
 }
 labels <- setNames(label_colors, label_names)
-input_band <- if (identical(operation, "smooth")) "probs" else "bayes"
-cube <- sits_cube(
-    source = source_name,
-    collection = collection,
-    data_dir = out,
-    bands = input_band,
-    labels = labels,
-    parse_info = c("X1", "X2", "tile", "start_date", "end_date", "band", "version"),
-    version = version,
-    multicores = 1L,
-    progress = FALSE
-)
-tile_index <- which(as.character(cube$tile) == tile_id)
-if (length(tile_index) != 1) {
-    stop("expected exactly one cube row for tile ", tile_id, ", found ", length(tile_index))
+build_tile_cube <- function(input_band) {
+    cube <- sits_cube(
+        source = source_name,
+        collection = collection,
+        data_dir = out,
+        bands = input_band,
+        labels = labels,
+        parse_info = c("X1", "X2", "tile", "start_date", "end_date", "band", "version"),
+        version = version,
+        multicores = 1L,
+        progress = FALSE
+    )
+    tile_index <- which(as.character(cube$tile) == tile_id)
+    if (length(tile_index) != 1) {
+        stop("expected exactly one cube row for tile ", tile_id, ", found ", length(tile_index))
+    }
+    cube[tile_index, , drop = FALSE]
 }
-tile_cube <- cube[tile_index, , drop = FALSE]
 
-if (identical(operation, "smooth")) {
+if (identical(operation, "smooth_label")) {
+    probs_cube <- build_tile_cube("probs")
     smooth_args <- list(
-        cube = tile_cube,
+        cube = probs_cube,
         output_dir = out,
         memsize = memsize,
         multicores = multicores,
@@ -101,17 +108,16 @@ if (identical(operation, "smooth")) {
     if (!is.na(neigh_fraction)) smooth_args$neigh_fraction <- neigh_fraction
     if (!is.na(smoothness)) smooth_args$smoothness <- smoothness
     do.call(sits_smooth, smooth_args)
-} else if (identical(operation, "label")) {
-    sits_label_classification(
-        tile_cube,
-        output_dir = out,
-        memsize = memsize,
-        multicores = multicores,
-        version = version
-    )
-} else {
-    stop("unknown operation: ", operation)
 }
+
+bayes_cube <- build_tile_cube("bayes")
+sits_label_classification(
+    bayes_cube,
+    output_dir = out,
+    memsize = memsize,
+    multicores = multicores,
+    version = version
+)
 """
 
 
@@ -371,7 +377,12 @@ def _process_tile(
     neigh_fraction: float | None,
     smoothness: float | None,
 ) -> int:
-    output_path = tile.bayes_path if operation == "smooth" else tile.class_path
+    if operation == "smooth_label":
+        output_paths = (tile.bayes_path, tile.class_path)
+    elif operation == "label":
+        output_paths = (tile.class_path,)
+    else:
+        raise ValueError(f"unknown tile operation: {operation}")
     optional = (
         str(window_size) if window_size is not None else "NA",
         str(neigh_fraction) if neigh_fraction is not None else "NA",
@@ -379,7 +390,8 @@ def _process_tile(
     )
     cores_to_try = (multicores, 1)
     for attempt, cores in enumerate(cores_to_try, start=1):
-        output_path.unlink(missing_ok=True)
+        for output_path in output_paths:
+            output_path.unlink(missing_ok=True)
         command = [
             "Rscript",
             "--vanilla",
@@ -470,13 +482,27 @@ def _recover_run(args: argparse.Namespace, run_dir: Path) -> None:
         )
         if bayes_complete:
             print(f"[{tile.tile}] Bayes raster is complete; skipping smoothing.")
+            class_complete = _checkpoint_matches(
+                tile_state.get("class"), tile.class_path, tile, expected_count=1
+            )
+            if class_complete:
+                print(f"[{tile.tile}] Class raster is complete; skipping labeling.")
+                continue
+            operation = "label"
+            print(f"[{tile.tile}] Labeling smoothed probabilities...")
         else:
             tile_state.clear()
             tile.class_path.unlink(missing_ok=True)
             _write_json(state_path, state)
-            print(f"[{tile.tile}] Smoothing independently...")
+            operation = "smooth_label"
+            print(f"[{tile.tile}] Smoothing and labeling independently...")
+
+        used_cores: int | None = None
+        bayes_output_complete = bayes_complete
+        class_output_complete = False
+        try:
             used_cores = _process_tile(
-                "smooth",
+                operation,
                 artifacts,
                 tile,
                 source=args.source,
@@ -487,48 +513,36 @@ def _recover_run(args: argparse.Namespace, run_dir: Path) -> None:
                 neigh_fraction=args.smooth_neigh_fraction,
                 smoothness=args.smooth_smoothness,
             )
-            _assert_sources_unchanged(artifacts)
-            if not _output_is_complete(tile.bayes_path, tile, expected_count=len(artifacts.labels)):
-                raise RuntimeError(f"smoothing did not create a complete {tile.bayes_path}")
-            tile_state["bayes"] = {
-                "output": _fingerprint(tile.bayes_path),
-                "multicores": used_cores,
-            }
-            _write_json(state_path, state)
+        finally:
+            checkpoint_cores = used_cores if used_cores is not None else args.multicores
+            outputs_updated = False
+            if operation == "smooth_label":
+                bayes_output_complete = _output_is_complete(
+                    tile.bayes_path, tile, expected_count=len(artifacts.labels)
+                )
+            if bayes_output_complete and operation == "smooth_label":
+                tile_state["bayes"] = {
+                    "output": _fingerprint(tile.bayes_path),
+                    "multicores": checkpoint_cores,
+                }
+                outputs_updated = True
+            class_output_complete = _output_is_complete(tile.class_path, tile, expected_count=1)
+            if class_output_complete:
+                tile_state["class"] = {
+                    "output": _fingerprint(tile.class_path),
+                    "multicores": checkpoint_cores,
+                }
+                outputs_updated = True
+            if outputs_updated:
+                _write_json(state_path, state)
 
-        class_complete = _checkpoint_matches(
-            tile_state.get("class"), tile.class_path, tile, expected_count=1
-        )
-        if class_complete:
-            print(f"[{tile.tile}] Class raster is complete; skipping labeling.")
-            continue
-
-        print(f"[{tile.tile}] Labeling smoothed probabilities...")
-        used_cores = _process_tile(
-            "label",
-            artifacts,
-            tile,
-            source=args.source,
-            collection=args.collection,
-            memsize=args.memsize,
-            multicores=args.multicores,
-            window_size=args.smooth_window_size,
-            neigh_fraction=args.smooth_neigh_fraction,
-            smoothness=args.smooth_smoothness,
-        )
         _assert_sources_unchanged(artifacts)
-        if not _output_is_complete(tile.class_path, tile, expected_count=1):
+        if operation == "smooth_label" and not bayes_output_complete:
+            raise RuntimeError(f"smoothing did not create a complete {tile.bayes_path}")
+        if not class_output_complete:
             raise RuntimeError(f"labeling did not create a complete {tile.class_path}")
-        tile_state["class"] = {
-            "output": _fingerprint(tile.class_path),
-            "multicores": used_cores,
-        }
-        _write_json(state_path, state)
 
     _assert_sources_unchanged(artifacts)
-    current_labels, _, _ = _model_info(artifacts.run_dir)
-    if current_labels != artifacts.labels:
-        raise RuntimeError("model labels changed while recovery was running")
     runs.write_run_manifest(
         artifacts.run_dir,
         labels=artifacts.labels,

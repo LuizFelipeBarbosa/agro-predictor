@@ -4,6 +4,11 @@
 # MIN_VALID_PIXEL_RATIO). Re-heals each run dir, rebuilds its clipped
 # mosaic, refreshes areas, and rebuilds that year's national mosaic.
 set -uo pipefail
+
+if [[ -z "${CAFFEINATED:-}" && "$(uname)" == Darwin ]] && command -v caffeinate >/dev/null; then
+  CAFFEINATED=1 exec caffeinate -i -s "$0" "$@"
+fi
+
 cd "$(dirname "$0")/.."
 
 for END in "$@"; do

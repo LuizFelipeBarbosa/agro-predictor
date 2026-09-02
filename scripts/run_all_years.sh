@@ -3,6 +3,10 @@
 # mosaic, and release the raw MODIS cache before starting the next crop year.
 set -uo pipefail
 
+if [[ -z "${CAFFEINATED:-}" && "$(uname)" == Darwin ]] && command -v caffeinate >/dev/null; then
+  CAFFEINATED=1 exec caffeinate -i -s "$0" "$@"
+fi
+
 cd "$(dirname "$0")/.."
 
 DRY_RUN="${DRY_RUN:-0}"
@@ -210,60 +214,17 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
 
   # Step 5: purge only this crop year's Sep-Aug raw tiles. If AM was not
   # healed, its six source tiles must remain available for a manual retry.
-  if [[ "$DRY_RUN" == 1 ]]; then
-    printf "DRY: UV_NO_CACHE=1 END_YEAR=%q AM_HEALED=%q DRY_RUN=1 uv run python - <<'PY' (read-only cache purge scan)\n" \
-      "$END_YEAR" "$AM_HEALED"
+  START_YEAR=$((END_YEAR - 1))
+  KEEP_TILES_ARGS=()
+  if [[ "$AM_HEALED" != 1 ]]; then
+    KEEP_TILES_ARGS=(--keep-tiles 010008,010009,011008,011009,012008,012009)
   fi
-  UV_NO_CACHE=1 END_YEAR="$END_YEAR" AM_HEALED="$AM_HEALED" DRY_RUN="$DRY_RUN" \
-    uv run python - <<'PY'
-import os
-import re
-from pathlib import Path
-
-cache_dir = Path("data/cache/mod13q1")
-filename = re.compile(
-    r"TERRA_MODIS_(\d{6})_[A-Za-z]+_(\d{4}-\d{2})-\d{2}\.tif"
-)
-am_tiles = {"010008", "010009", "011008", "011009", "012008", "012009"}
-
-end_year = int(os.environ["END_YEAR"])
-am_healed = os.environ["AM_HEALED"] == "1"
-dry_run = os.environ.get("DRY_RUN", "0") == "1"
-start = f"{end_year - 1}-09"
-end = f"{end_year}-08"
-
-to_delete = []
-if cache_dir.is_dir():
-    for path in cache_dir.iterdir():
-        if not path.is_file():
-            continue
-        match = filename.fullmatch(path.name)
-        if match is None:
-            continue
-        tile_id, year_month = match.groups()
-        if not start <= year_month <= end:
-            continue
-        if not am_healed and tile_id in am_tiles:
-            continue
-        to_delete.append(path)
-
-to_delete.sort()
-total_bytes = sum(path.stat().st_size for path in to_delete)
-if not dry_run:
-    for path in to_delete:
-        path.unlink()
-
-if dry_run:
-    print(
-        f"cache purge {end_year}: would delete {len(to_delete)} files and "
-        f"free {total_bytes / 1e9:.2f} GB"
-    )
-else:
-    print(
-        f"cache purge {end_year}: deleted {len(to_delete)} files and "
-        f"freed {total_bytes / 1e9:.2f} GB"
-    )
-PY
+  CACHE_PURGE_ARGS=(python -m agro_predictor.cache purge
+    --start "${START_YEAR}-09-01" --end "${END_YEAR}-08-31" "${KEEP_TILES_ARGS[@]}")
+  if [[ "$DRY_RUN" == 1 ]]; then
+    CACHE_PURGE_ARGS+=(--dry-run)
+  fi
+  uv run "${CACHE_PURGE_ARGS[@]}"
   CACHE_EXIT=$?
   if (( CACHE_EXIT != 0 )); then
     printf 'WARNING year %s: cache purge command exited %d\n' \

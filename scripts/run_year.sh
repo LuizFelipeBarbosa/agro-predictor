@@ -9,6 +9,10 @@
 # state loop in this repository was accidentally run under zsh and broke.
 set -uo pipefail
 
+if [[ -z "${CAFFEINATED:-}" && "$(uname)" == Darwin ]] && command -v caffeinate >/dev/null; then
+  CAFFEINATED=1 exec caffeinate -i -s "$0" "$@"
+fi
+
 cd "$(dirname "$0")/.."
 
 usage() {
