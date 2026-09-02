@@ -4,6 +4,7 @@ import gzip
 import logging
 import urllib.request
 from pathlib import Path
+from typing import overload
 from urllib.parse import urlencode
 
 import geopandas as gpd
@@ -37,7 +38,15 @@ def fetch_state_boundary(uf: str) -> Path:
     return dest
 
 
-def load_roi(roi: dict | Path) -> "dict | gpd.GeoDataFrame":
+@overload
+def load_roi(roi: dict) -> dict: ...
+
+
+@overload
+def load_roi(roi: Path) -> gpd.GeoDataFrame: ...
+
+
+def load_roi(roi: dict | Path) -> dict | gpd.GeoDataFrame:
     """Return the ROI in a form sits_cube() accepts.
 
     A bbox dict (lon_min/lat_min/lon_max/lat_max) passes through unchanged; a

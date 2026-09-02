@@ -7,6 +7,7 @@ import json
 import logging
 import math
 from pathlib import Path
+from typing import cast
 
 import httpx
 import pystac
@@ -205,6 +206,8 @@ class BDCSentinelProvider:
             bbox = self._item(item_id)["bbox"]
             if not isinstance(bbox, list) or len(bbox) < 4:
                 return None
-            return tuple(float(value) for value in bbox[:4])
+            return cast(
+                tuple[float, float, float, float], tuple(float(value) for value in bbox[:4])
+            )
         except (ImageryNotFoundError, KeyError, OSError, TypeError, ValueError):
             return None

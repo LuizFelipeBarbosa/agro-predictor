@@ -16,8 +16,10 @@ import hashlib
 import json
 import logging
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import geopandas as gpd
 import numpy as np
@@ -52,6 +54,7 @@ def stability_years_for(
 
 
 ExtraRegion = tuple[float, float, float, float, int]  # lon_min, lat_min, lon_max, lat_max, windows
+PoolPoint = tuple[float, float, int]
 
 # MapBiomas class id -> training label. Mosaic/ambiguous classes are omitted
 # on purpose: a 250 m MODIS pixel of them has no single-class signature.
@@ -99,10 +102,10 @@ MIN_CLASS_WINDOWS = 3
 class PointPool:
     """Stable points and RNG state captured after the raster window loop."""
 
-    primary: dict[str, list[tuple]]
-    overflow: dict[str, list[tuple]]
+    primary: dict[str, list[PoolPoint]]
+    overflow: dict[str, list[PoolPoint]]
     primary_windows: dict[str, list[int]]
-    rng_state: dict
+    rng_state: Mapping[str, Any]
     windows_visited: int
 
 
@@ -188,16 +191,18 @@ def collect_stable_points(
     lon_min, lat_min, lon_max, lat_max = boundary.total_bounds
 
     rng = np.random.default_rng(seed)
-    primary = {label: [] for label in class_map.values()}
-    overflow = {label: [] for label in class_map.values()}
-    primary_windows = {label: set() for label in class_map.values()}
+    primary: dict[str, list[PoolPoint]] = {label: [] for label in class_map.values()}
+    overflow: dict[str, list[PoolPoint]] = {label: [] for label in class_map.values()}
+    primary_windows: dict[str, set[int]] = {label: set() for label in class_map.values()}
     per_window_cap = max(1, per_class // 5)
 
     old, new = (rasterio.open(MAPBIOMAS_URL.format(year=year)) for year in stability_years)
     try:
 
         def _run_window(lon: float, lat: float, window_index: int) -> None:
-            window_points = {label: [] for label in class_map.values()}
+            window_points: dict[str, list[tuple[float, float]]] = {
+                label: [] for label in class_map.values()
+            }
             for label, point in _stable_blocks_in_window(new, old, lon, lat, window_px, class_map):
                 window_points[label].append(point)
             for label, points in window_points.items():
@@ -270,7 +275,7 @@ def collect_stable_points(
     return pool
 
 
-def _points_inside_state(points: list[tuple], state_shape) -> list[tuple]:
+def _points_inside_state(points: list[PoolPoint], state_shape) -> list[PoolPoint]:
     """Return points strictly inside the state while preserving their order and types."""
     if not points:
         return []
@@ -280,7 +285,7 @@ def _points_inside_state(points: list[tuple], state_shape) -> list[tuple]:
         point_array[:, 0].astype(float, copy=False),
         point_array[:, 1].astype(float, copy=False),
     )
-    return [tuple(point) for point in point_array[inside].tolist()]
+    return [cast(PoolPoint, tuple(point)) for point in point_array[inside].tolist()]
 
 
 def select_samples(
@@ -413,7 +418,7 @@ def write_sample_sidecar(
 
 
 def _should_stop(
-    primary: dict[str, list],
+    primary: dict[str, list[PoolPoint]],
     per_class: int,
     windows_visited: int,
     min_windows: int,

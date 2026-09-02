@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
 from agro_predictor import config
 
@@ -134,9 +135,10 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
 
     if args.local_data:
-        cfg = _require_local_cache(cfg, args)
-        if cfg is None:
+        local_cfg = _require_local_cache(cfg, args)
+        if local_cfg is None:
             return 1
+        cfg = local_cfg
 
     validate(cfg, holdout_csv=args.holdout_csv)
     return 0
@@ -309,7 +311,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             "footprint_classes",
         ),
     )
-    cfg = replace(cfg, **_smoothing_overrides(args))
+    cfg = replace(cfg, **cast(dict[str, Any], _smoothing_overrides(args)))
     cfg = replace(cfg, use_labels=not args.no_labels)
     if args.samples_csv:
         cfg = replace(cfg, samples_csv=Path(args.samples_csv))
@@ -317,9 +319,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         cfg = replace(cfg, human_labels_csv=Path(args.human_labels_csv))
 
     if args.local_data:
-        cfg = _require_local_cache(cfg, args)
-        if cfg is None:
+        local_cfg = _require_local_cache(cfg, args)
+        if local_cfg is None:
             return 1
+        cfg = local_cfg
 
     from agro_predictor.pipeline import run
 
@@ -497,7 +500,7 @@ def _labeler_command(args: argparse.Namespace) -> int:
             engine = db.get_engine(args.db or db.DEFAULT_DB_PATH)
             try:
                 db.init_db(engine)
-                result = exports.export_run(
+                export_result = exports.export_run(
                     args.run,
                     "cli",
                     session_factory=db.session_factory(engine),
@@ -505,14 +508,16 @@ def _labeler_command(args: argparse.Namespace) -> int:
                 )
             finally:
                 engine.dispose()
-            print(f"Export id: {result.export_id}")
-            print(f"Train: {result.train_count}")
-            print(f"Holdout: {result.holdout_count}")
-            counts = ", ".join(f"{label}={count}" for label, count in result.per_class.items())
+            print(f"Export id: {export_result.export_id}")
+            print(f"Train: {export_result.train_count}")
+            print(f"Holdout: {export_result.holdout_count}")
+            counts = ", ".join(
+                f"{label}={count}" for label, count in export_result.per_class.items()
+            )
             print(f"Per class: {counts or 'none'}")
-            print(f"Skipped not eligible: {result.skipped_not_eligible}")
-            print(f"Training CSV: {result.training_path}")
-            print(f"Holdout CSV: {result.holdout_path}")
+            print(f"Skipped not eligible: {export_result.skipped_not_eligible}")
+            print(f"Training CSV: {export_result.training_path}")
+            print(f"Holdout CSV: {export_result.holdout_path}")
             return 0
 
         elif args.labeler_command == "compare":

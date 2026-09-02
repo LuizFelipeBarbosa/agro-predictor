@@ -2,8 +2,10 @@
 
 import json
 import logging
+from collections.abc import Hashable
 from datetime import date
 from pathlib import Path
+from typing import SupportsFloat, cast
 
 import numpy as np
 import pandas as pd
@@ -129,7 +131,7 @@ def area_weighted_metrics(
 
     diagonal_proportions = {
         class_name: (
-            float(proportions.at[class_name, class_name])
+            float(cast(SupportsFloat, proportions.at[class_name, class_name]))
             if class_name in proportions.index
             else 0.0
         )
@@ -141,7 +143,7 @@ def area_weighted_metrics(
     for class_name in row_classes:
         estimated_proportion = float(proportions.loc[class_name].sum())
         correct_proportion = (
-            float(proportions.at[class_name, class_name])
+            float(cast(SupportsFloat, proportions.at[class_name, class_name]))
             if class_name in proportions.columns
             else 0.0
         )
@@ -149,14 +151,18 @@ def area_weighted_metrics(
             float(correct_proportion / estimated_proportion) if estimated_proportion else None
         )
 
-    user_accuracy = {}
+    user_accuracy: dict[Hashable, float | None] = {}
     for class_name in column_classes:
         if weights[class_name] == 0:
             user_accuracy[class_name] = None
             continue
 
         column_total = float(column_totals[class_name])
-        correct = float(cm.at[class_name, class_name]) if class_name in cm.index else 0.0
+        correct = (
+            float(cast(SupportsFloat, cm.at[class_name, class_name]))
+            if class_name in cm.index
+            else 0.0
+        )
         user_accuracy[class_name] = float(correct / column_total) if column_total else None
 
     user_accuracy_se = {}
@@ -177,7 +183,9 @@ def area_weighted_metrics(
             column_total = float(column_totals[column_class])
             if weights[column_class] == 0 or column_total <= 1:
                 continue
-            class_fraction = float(cm.at[class_name, column_class]) / column_total
+            class_fraction = (
+                float(cast(SupportsFloat, cm.at[class_name, column_class])) / column_total
+            )
             area_variance += (
                 weights[column_class] ** 2
                 * class_fraction
@@ -208,10 +216,10 @@ def area_weighted_metrics(
             ),
         }
 
-    producer_accuracy_se = {}
+    producer_accuracy_se: dict[Hashable, float | None] = {}
     for class_name in row_classes:
         class_accuracy = producer_accuracy[class_name]
-        estimated_proportion = area_estimates[class_name]["proportion"]
+        estimated_proportion = cast(float, area_estimates[class_name]["proportion"])
         if class_accuracy is None or estimated_proportion == 0:
             producer_accuracy_se[class_name] = None
             continue
@@ -224,7 +232,9 @@ def area_weighted_metrics(
             column_total = float(column_totals[column_class])
             if column_class == class_name or weights[column_class] == 0 or column_total <= 1:
                 continue
-            class_fraction = float(cm.at[class_name, column_class]) / column_total
+            class_fraction = (
+                float(cast(SupportsFloat, cm.at[class_name, column_class])) / column_total
+            )
             other_classes_variance += (
                 weights[column_class] ** 2
                 * class_fraction

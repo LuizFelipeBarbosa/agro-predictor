@@ -7,6 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import TypedDict, cast
 
 import numpy as np
 import pandas as pd
@@ -32,6 +33,17 @@ class ExportResult:
     holdout_count: int
     skipped_not_eligible: int
     per_class: dict[str, int]
+
+
+class _ExportRow(TypedDict):
+    longitude: float
+    latitude: float
+    start_date: str
+    end_date: str
+    label: str
+    source: str
+    note: str
+    added_on: str
 
 
 def _assign_split_cells(
@@ -96,7 +108,7 @@ def _annotation_row(
     start_date: str,
     end_date: str,
     added_on: str,
-) -> dict:
+) -> _ExportRow:
     label = (
         annotation.model_label_at_review
         if annotation.decision == "confirm"
@@ -110,14 +122,14 @@ def _annotation_row(
         "latitude": candidate.latitude,
         "start_date": start_date,
         "end_date": end_date,
-        "label": label,
+        "label": cast(str, label),
         "source": f"web-labeler:{annotation.reviewer}:{run_name}",
         "note": note,
         "added_on": added_on,
     }
 
 
-def _validated_export_frame(rows_to_export: list[dict]) -> pd.DataFrame:
+def _validated_export_frame(rows_to_export: list[_ExportRow]) -> pd.DataFrame:
     frame = pd.DataFrame(rows_to_export, columns=_EXPORT_COLUMNS)
     frame = frame.sort_values(["longitude", "latitude"], kind="mergesort").reset_index(drop=True)
     errors = labels.validate_labels(frame)
@@ -171,8 +183,8 @@ def export_run(
         point_cells = list(zip(cols.tolist(), rows.tolist(), strict=True))
         buckets = _assign_split_cells(session, point_cells)
 
-        train_rows = []
-        holdout_rows = []
+        train_rows: list[_ExportRow] = []
+        holdout_rows: list[_ExportRow] = []
         for row, cell in zip(export_rows, point_cells, strict=True):
             destination = holdout_rows if buckets[cell] == "holdout" else train_rows
             destination.append(row)

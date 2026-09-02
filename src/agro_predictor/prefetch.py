@@ -7,6 +7,7 @@ import urllib.request
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlencode
 
 import rasterio
@@ -44,7 +45,9 @@ def _bbox(config: RunConfig) -> tuple[float, float, float, float]:
             float(roi["lon_max"]),
             float(roi["lat_max"]),
         )
-    return tuple(float(value) for value in roi.total_bounds)
+    return cast(
+        tuple[float, float, float, float], tuple(float(value) for value in roi.total_bounds)
+    )
 
 
 def _fetch_stac_page(

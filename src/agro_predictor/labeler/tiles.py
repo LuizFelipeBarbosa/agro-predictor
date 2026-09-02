@@ -169,6 +169,7 @@ def point_probe(
     lat: float,
 ) -> PointResponse:
     """Read the categorical class and normalized probabilities at a WGS84 point."""
+    class_sources: tuple[tuple[Path, str | None], ...]
     if manifest.mosaic is not None:
         class_sources = ((manifest.mosaic, None),)
     else:

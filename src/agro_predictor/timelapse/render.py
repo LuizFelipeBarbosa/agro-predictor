@@ -3,6 +3,7 @@
 import logging
 import os
 import tempfile
+from collections.abc import Collection
 from datetime import date
 from pathlib import Path
 
@@ -145,7 +146,7 @@ def _crop_to_shape(array: np.ndarray, shape: tuple[int, int], name: str) -> np.n
 def _annotate_national(
     img: Image.Image,
     month: str,
-    annotations: set[str],
+    annotations: Collection[str],
     counter: CounterSeries | None,
 ) -> None:
     if "stamp" in annotations:
@@ -161,7 +162,7 @@ def _render_national_frames(
     fill: FillState,
     style: Style,
     paths: tuple[Path, Path],
-    annotations: set[str],
+    annotations: Collection[str],
     counter: CounterSeries | None,
     force: bool,
 ) -> None:
@@ -204,7 +205,7 @@ def _render_state_frame(
     fill: FillState,
     style: Style,
     path: Path,
-    annotations: set[str],
+    annotations: Collection[str],
     force: bool,
 ) -> None:
     if path.exists() and not force:
@@ -247,7 +248,7 @@ def render_range(
     targets: set[str],
     ufs: tuple[str, ...] = (),
     style_name: str = "natural",
-    annotations: set[str] = frozenset({"stamp", "counter", "boundaries"}),
+    annotations: Collection[str] = frozenset({"stamp", "counter", "boundaries"}),
     force: bool = False,
 ) -> None:
     """Render requested national and state targets for a sequence of months."""

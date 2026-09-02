@@ -150,7 +150,7 @@ def _load_existing_manifest(month: str):
 def _status(requested_months: list[str]) -> None:
     rows = []
     state_counts = {"done": 0, "partial": 0, "open": 0, "-": 0}
-    total_size = 0
+    total_size: int | float = 0
     for month in requested_months:
         if not manifest.manifest_path(month).exists():
             rows.append((month, "-", "-", "-", "-", "-"))

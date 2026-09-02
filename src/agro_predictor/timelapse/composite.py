@@ -33,13 +33,14 @@ class CompositeStats:
 
 
 def _discover_inputs(month: str, cache_dir: Path) -> list[tuple[str, str, Path, Path | None]]:
-    inputs = []
+    inputs: list[tuple[str, str, Path, Path | None]] = []
     prefix = "TERRA_MODIS_"
     for composite_date in months.composite_dates_for_month(month):
         date = composite_date.isoformat()
         suffix = f"_EVI_{date}.tif"
         for evi_path in sorted(cache_dir.glob(f"{prefix}*_EVI_{date}.tif")):
             tile = evi_path.name[len(prefix) : -len(suffix)]
+            reliability_path: Path | None
             reliability_path = cache_dir / (f"{prefix}{tile}_pixel_reliability_{date}.tif")
             if not reliability_path.exists():
                 log.warning(

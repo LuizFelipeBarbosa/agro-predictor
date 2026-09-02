@@ -7,6 +7,7 @@ import math
 from collections import Counter, deque
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import rasterio
@@ -662,7 +663,7 @@ def _scan_tile(
 
 
 def _round_robin_strata(
-    pools: dict[object, _ArrayPool], limit: int
+    pools: dict[tuple[str, int, int], _ArrayPool], limit: int
 ) -> list[tuple[float, _RawCandidate]]:
     by_class: dict[str, deque] = {}
     for key in sorted(pools):
@@ -689,7 +690,8 @@ def _strategy_candidates(
     quota: int,
 ) -> list[tuple[float, _RawCandidate]]:
     if strategy == "stratified":
-        candidates = _round_robin_strata(pools, quota * _OVERSAMPLE_FACTOR)
+        stratified_pools = cast(dict[tuple[str, int, int], _ArrayPool], pools)
+        candidates = _round_robin_strata(stratified_pools, quota * _OVERSAMPLE_FACTOR)
     else:
         candidates = [item for pool in pools.values() for item in pool.sorted_items()]
     return sorted(
@@ -778,7 +780,7 @@ def _select_candidates(
     selected: list[CandidateSpec] = []
     accepted_by_crs: dict[str, _SpatialHash] = {}
     seen_pixels: set[tuple[str, int, int]] = set()
-    accepted_counts = Counter()
+    accepted_counts: Counter[str] = Counter()
     strategy_order = {name: index for index, name in enumerate(allocations)}
     ranked = [
         (priority, strategy_order[strategy], strategy, raw)
@@ -877,7 +879,9 @@ def _persist_candidates(
                 )
             )
             result = session.execute(statement)
-            inserted = result.rowcount
+            inserted = (
+                result.rowcount  # type: ignore[attr-defined]  # SQLAlchemy Result stub omits rowcount
+            )
             return inserted, len(rows) - inserted
     finally:
         engine.dispose()

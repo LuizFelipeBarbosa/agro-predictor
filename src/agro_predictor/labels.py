@@ -9,6 +9,7 @@ import logging
 import re
 from datetime import date
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -60,7 +61,7 @@ def spatial_train_holdout_split(
         holdout_count += cell_counts[cell_id]
 
     labels = df["label"].to_numpy()
-    label_counts = df["label"].value_counts().to_dict()
+    label_counts = cast(dict[str, int], df["label"].value_counts().to_dict())
     eligible_labels = sorted(label for label, count in label_counts.items() if count >= 5)
     label_positions = {label: labels == label for label in eligible_labels}
     label_cell_counts = {
@@ -69,7 +70,7 @@ def spatial_train_holdout_split(
     }
     label_cells = {label: np.flatnonzero(counts) for label, counts in label_cell_counts.items()}
     point_assignments = np.full(len(df), -1, dtype=np.int8)
-    point_level_labels = set()
+    point_level_labels: set[str] = set()
 
     _ensure_each_label_split(
         eligible_labels,
@@ -362,7 +363,7 @@ def validate_labels(df: pd.DataFrame) -> list[str]:
     if missing_columns:
         return [f"Missing required column(s): {', '.join(missing_columns)}"]
 
-    errors = []
+    errors: list[str] = []
     canonical_classes = {label.casefold(): label for label in config.CLASS_NAMES}
     for row_number, (_, row) in enumerate(df.iterrows(), start=2):
         _validate_coordinate(
@@ -382,7 +383,7 @@ def validate_labels(df: pd.DataFrame) -> list[str]:
             errors,
         )
 
-        parsed_dates = {}
+        parsed_dates: dict[str, date] = {}
         for column in ("start_date", "end_date"):
             try:
                 parsed_dates[column] = date.fromisoformat(row[column])
@@ -419,7 +420,7 @@ def _validate_coordinate(
     errors: list[str],
 ) -> None:
     try:
-        coordinate = float(value)
+        coordinate = float(cast(str | float, value))
     except (TypeError, ValueError):
         errors.append(f"CSV line {row_number}: {name} must be a valid number")
         return
@@ -557,7 +558,7 @@ def summarize_labels(path: Path = LABELS_CSV_PATH) -> None:
 
 def canonical_frame(df: pd.DataFrame) -> pd.DataFrame:
     """Return the deterministic, provenance-free frame consumed by extraction."""
-    canonical = df.loc[:, LABELS_SCHEMA].copy()
+    canonical = cast(pd.DataFrame, df.loc[:, LABELS_SCHEMA].copy())
     for column in ("start_date", "end_date"):
         canonical[column] = pd.to_datetime(canonical[column], errors="raise").dt.strftime(
             "%Y-%m-%d"
@@ -653,18 +654,19 @@ def merge_training_points(
     filtered_human = filter_labels_to_window(human, start_date, end_date)
     human_rows_in_window = len(filtered_human)
     if filtered_human.empty:
-        deduped_human = filtered_human.loc[:, LABELS_SCHEMA].copy()
+        deduped_human = cast(pd.DataFrame, filtered_human.loc[:, LABELS_SCHEMA].copy())
     else:
         human_keys = pd.Series(
             _dedupe_keys(filtered_human), index=filtered_human.index, dtype=object
         )
-        deduped_human = filtered_human.loc[
-            ~human_keys.duplicated(keep="last"), LABELS_SCHEMA
-        ].copy()
+        deduped_human = cast(
+            pd.DataFrame,
+            filtered_human.loc[~human_keys.duplicated(keep="last"), LABELS_SCHEMA].copy(),
+        )
 
     deduped_human_keys = set(_dedupe_keys(deduped_human))
     base_keys = pd.Series(_dedupe_keys(base), index=base.index, dtype=object)
-    kept_base = base.loc[~base_keys.isin(deduped_human_keys), LABELS_SCHEMA]
+    kept_base = cast(pd.DataFrame, base.loc[~base_keys.isin(deduped_human_keys), LABELS_SCHEMA])
     merged = canonical_frame(pd.concat([kept_base, deduped_human], ignore_index=True))
 
     human_counts = deduped_human["label"].value_counts().sort_index()

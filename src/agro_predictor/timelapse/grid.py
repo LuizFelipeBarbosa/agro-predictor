@@ -15,6 +15,7 @@ from rasterio.features import geometry_mask, rasterize
 from rasterio.windows import Window
 from rasterio.windows import transform as window_transform
 from shapely.geometry import LineString
+from shapely.geometry.base import BaseGeometry
 
 from agro_predictor import config, roi
 
@@ -83,7 +84,7 @@ def _grid_path() -> Path:
 
 def build_grid() -> GridSpec:
     """Build the fixed 250 m Brazil Albers grid from all state boundaries."""
-    geometries = []
+    geometries: list[BaseGeometry] = []
     for uf in config.ALL_UFS:
         boundary = roi.load_roi(roi.boundary_path(uf))
         geometries.extend(boundary.geometry)
@@ -270,7 +271,7 @@ def national_mask(grid: GridSpec, decimation: int) -> np.ndarray:
     if cache_path.exists():
         return np.load(cache_path, allow_pickle=False)
 
-    geometries = []
+    geometries: list[dict[str, object]] = []
     for uf in config.ALL_UFS:
         boundary = roi.load_roi(roi.boundary_path(uf)).to_crs(grid.crs_wkt)
         geometries.extend(geometry.__geo_interface__ for geometry in boundary.geometry)

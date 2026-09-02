@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, func, or_, select, text
@@ -18,6 +18,7 @@ from agro_predictor.labeler.schemas import (
     AnnotationRequest,
     AnnotationResponse,
     CandidateResponse,
+    Decision,
     UndoRequest,
 )
 
@@ -198,10 +199,10 @@ def _annotation_response(annotation: Annotation) -> AnnotationResponse:
         candidate_id=annotation.candidate_id,
         revision=annotation.revision,
         reviewer=annotation.reviewer,
-        decision=annotation.decision,
+        decision=cast(Decision, annotation.decision),
         selected_label=annotation.selected_label,
         note=annotation.note,
-        created_at=_utc_datetime(annotation.created_at),
+        created_at=cast(datetime, _utc_datetime(annotation.created_at)),
         blind_review=annotation.blind_review,
         imagery_provider=annotation.imagery_provider,
         imagery_item_id=annotation.item_id,

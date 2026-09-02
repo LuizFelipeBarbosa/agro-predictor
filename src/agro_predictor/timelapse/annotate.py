@@ -60,7 +60,7 @@ def _text_colors(img: Image.Image) -> tuple[tuple[int, ...], tuple[int, ...]]:
 def _draw_shadowed_text(
     img: Image.Image,
     text: str,
-    position: tuple[int, int],
+    position: tuple[float, float],
     font: ImageFont.FreeTypeFont,
 ) -> None:
     draw = ImageDraw.Draw(img)
@@ -76,7 +76,7 @@ def _positioned_text_origin(
     text: str,
     font: ImageFont.FreeTypeFont,
     corner: str,
-) -> tuple[int, int]:
+) -> tuple[float, float]:
     margin = max(4, round(img.height / 60))
     left, top, right, bottom = ImageDraw.Draw(img).textbbox((0, 0), text, font=font)
     if corner == "top-left":

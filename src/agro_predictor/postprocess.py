@@ -6,6 +6,7 @@ import os
 from collections.abc import Iterable
 from contextlib import ExitStack
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 import geopandas as gpd
 import numpy as np
@@ -28,6 +29,44 @@ FOOTPRINT_DEFAULTS: dict[str, tuple[frozenset[int], float]] = {
     "Coffee": (frozenset({46}), 3000.0),
     "Rice": (frozenset({40}), 3000.0),
 }
+
+
+class _PriorTileStats(TypedDict):
+    pixels_changed: int
+    changes: dict[str, int]
+
+
+class _PriorStats(TypedDict):
+    tau: float
+    prior: dict[str, float]
+    floor: float
+    pixels_changed: int
+    changes: dict[str, int]
+    per_tile: dict[str, _PriorTileStats]
+
+
+class _FootprintTileRecord(TypedDict):
+    tile: str
+    reclassified: int
+
+
+class _FootprintTileStats(TypedDict):
+    reclassified_pixels: int
+    kept_pixels: int
+    unresolved_pixels: int
+    per_target_class: dict[str, int]
+
+
+class _FootprintStats(TypedDict):
+    urban_code: int | None
+    max_distance_m: float
+    reclassified_pixels: int
+    kept_pixels: int
+    unresolved_pixels: int
+    per_target_class: dict[str, int]
+    tiles: list[_FootprintTileRecord]
+    class_name: NotRequired[str]
+    mapbiomas_codes: NotRequired[list[int]]
 
 
 def default_footprint_year() -> int:
@@ -98,7 +137,7 @@ def apply_class_prior(
     prior: dict[str, float],
     tau: float,
     floor: float = _PRIOR_FLOOR,
-) -> dict:
+) -> _PriorStats:
     """Reclassify run tiles after weighting probabilities by class prevalence."""
     run_dir = Path(run_dir)
     legend = runs.legend_entries(_load_labels(run_dir))
@@ -106,7 +145,7 @@ def apply_class_prior(
     effective_prior = {
         entry.name: max(float(prior.get(entry.name, floor)), floor) for entry in legend
     }
-    stats = {
+    stats: _PriorStats = {
         "tau": tau,
         "prior": effective_prior,
         "floor": floor,
@@ -143,7 +182,7 @@ def apply_class_prior(
             probabilities = probability_source.read().astype(np.float64, copy=False)
             probability_nodata = probability_source.nodata
 
-        tile_stats = {"pixels_changed": 0, "changes": {}}
+        tile_stats: _PriorTileStats = {"pixels_changed": 0, "changes": {}}
         stats["per_tile"][class_path.name] = tile_stats
         if tau == 0:
             continue
@@ -196,7 +235,7 @@ def constrain_urban(
     max_distance_m: float = DEFAULT_MAX_DISTANCE_M,
     builtup_raster: str | Path | None = None,
     footprint_year: int | None = None,
-) -> dict:
+) -> _FootprintStats:
     """Reclassify Urban pixels far from the MapBiomas built-up footprint."""
     stats = constrain_to_footprint(
         run_dir,
@@ -224,7 +263,7 @@ def constrain_to_footprint(
     stats_name: str | None = None,
     prior: dict[str, float] | None = None,
     tau: float = 0.0,
-) -> dict:
+) -> _FootprintStats:
     """Constrain a predicted class to its MapBiomas footprint and distance buffer."""
     run_dir = Path(run_dir)
     stats = _empty_stats(max_distance_m)
@@ -299,7 +338,7 @@ def constrain_footprints(
     overrides: dict[str, tuple[Iterable[int], float]] | None = None,
     prior: dict[str, float] | None = None,
     tau: float = 0.0,
-) -> dict[str, dict]:
+) -> dict[str, _FootprintStats]:
     """Constrain several predicted classes to their configured MapBiomas footprints."""
     if prior is None:
         prior_path = Path(run_dir) / "prior_constraint.json"
@@ -311,7 +350,7 @@ def constrain_footprints(
             tau = 0.0
 
     resolved_overrides = overrides or {}
-    results = {}
+    results: dict[str, _FootprintStats] = {}
     for class_name in classes:
         codes, max_distance_m = resolved_overrides.get(
             class_name,
@@ -333,7 +372,7 @@ def _reclassify_tile(
     class_path: Path,
     *,
     target_code: int,
-    codes: frozenset[int] | set[int],
+    codes: Iterable[int],
     class_count: int,
     names_by_code: dict[int, str],
     radius_px: int,
@@ -343,7 +382,7 @@ def _reclassify_tile(
     stack: ExitStack,
     prior: dict[int, float] | None = None,
     tau: float = 0.0,
-) -> tuple[object | None, dict]:
+) -> tuple[object | None, _FootprintTileStats]:
     with rasterio.open(class_path) as class_source:
         classes = class_source.read(1)
         class_nodata = class_source.nodata
@@ -356,7 +395,7 @@ def _reclassify_tile(
     if class_nodata is not None:
         target_pixels &= classes != class_nodata
 
-    tile_stats = {
+    tile_stats: _FootprintTileStats = {
         "reclassified_pixels": 0,
         "kept_pixels": 0,
         "unresolved_pixels": 0,
@@ -423,7 +462,7 @@ def _reclassify_tile(
     return builtup_source, tile_stats
 
 
-def _empty_stats(max_distance_m: float) -> dict:
+def _empty_stats(max_distance_m: float) -> _FootprintStats:
     return {
         "urban_code": None,
         "max_distance_m": float(max_distance_m),
@@ -435,7 +474,7 @@ def _empty_stats(max_distance_m: float) -> dict:
     }
 
 
-def _write_stats(run_dir: Path, stats: dict, stats_name: str) -> None:
+def _write_stats(run_dir: Path, stats: object, stats_name: str) -> None:
     (run_dir / stats_name).write_text(
         json.dumps(stats, indent=2) + "\n",
         encoding="utf-8",
@@ -474,7 +513,7 @@ def _protected_mask(
     height: int,
     width: int,
     radius_px: int,
-    codes: frozenset[int] | set[int],
+    codes: Iterable[int],
 ) -> np.ndarray:
     padded_transform = tile_transform * rasterio.Affine.translation(
         -radius_px,

@@ -7,6 +7,7 @@ import os
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import rasterio
@@ -96,7 +97,7 @@ class DetectorParams:
 
         coerced = {}
         for key, value in values.items():
-            expected_type = parameter_types[key]
+            expected_type = cast(type[int] | type[float] | type[str], parameter_types[key])
             if expected_type is int and isinstance(value, bool):
                 raise ValueError(f"detector parameter {key!r} must be an int, not bool")
             try:
@@ -105,7 +106,7 @@ class DetectorParams:
                 raise ValueError(
                     f"detector parameter {key!r} must be coercible to {expected_type.__name__}"
                 ) from error
-        return cls(**coerced)
+        return cls(**cast(dict[str, Any], coerced))
 
 
 @dataclass(frozen=True)

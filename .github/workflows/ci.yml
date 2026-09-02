@@ -16,8 +16,6 @@ jobs:
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      # mypy is informational until the 68-error baseline (2026-09-02) is burned down.
       - run: uv run mypy
-        continue-on-error: true
       # No R in CI: the suite is designed so that no test imports pysits.
       - run: uv run pytest -q -m "not repo_data and not network"
