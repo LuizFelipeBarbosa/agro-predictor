@@ -455,10 +455,14 @@ def test_main_writes_outputs_and_returns_gate_statuses(tmp_path, capsys):
 
     assert score_ground_truth.main([*base_arguments, "--gate", str(strict_gates)]) == 1
     captured = capsys.readouterr()
+    assert "## Executive summary" in captured.out
+    assert "**Release gates:** FAIL" in captured.out
     assert "| soy | conab |" in captured.out
     assert "GATE FAILED" in captured.err
 
     assert score_ground_truth.main([*base_arguments, "--gate", str(passing_gates)]) == 0
+    captured = capsys.readouterr()
+    assert "**Release gates:** PASS" in captured.out
     assert score_ground_truth.main([*base_arguments, "--gate", "missing-gates.json"]) == 0
 
     json_files = list((tmp_path / "scorecards").glob("*-synthetic.json"))

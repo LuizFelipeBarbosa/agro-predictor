@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Forest &amp; Furrow — Brazil from MODIS orbit, 2000–2026</title>
+  <meta name="description" content="Twenty-six years of Brazilian canopy loss and agricultural expansion from MODIS 250 m orbit (2000–2026), audited against INPE PRODES, CONAB, and MapBiomas.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&display=swap">
+  <style>
+/*__CSS__*/
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#top">Forest &amp; Furrow</a>
+      <nav class="nav" aria-label="Report sections">
+        <a href="#canopy">Canopy</a>
+        <a href="#crops">Crops</a>
+        <a href="#exchange">Exchange</a>
+        <a href="#audit">Audit</a>
+        <a href="#colophon">Notes</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="top">
+    <!-- MASTHEAD -->
+    <section class="masthead">
+      <p class="meta-line">MODIS 250 m · 27 Brazilian states · 2000–2026</p>
+      <h1>Forest &amp; Furrow</h1>
+      <p class="lede">Twenty-six years of Brazil watched by the same orbital sensor: a monthly Brazil-masked record of persistent canopy loss, a 25-year national census of the crops that expanded alongside it, and an open audit of every series against INPE PRODES, CONAB, and MapBiomas.</p>
+
+      <dl class="ledger" id="hero-ledger"></dl>
+    </section>
+
+    <!-- SECTION 1: CANOPY LOSS -->
+    <section class="section" id="canopy">
+      <div class="section-head">
+        <span class="sec-num">I</span>
+        <h2>Canopy loss measured as greenness that did not return</h2>
+      </div>
+
+      <div class="prose-row">
+        <div class="prose">
+          <p>Every month from February 2000 through July 2026, Terra MODIS measures dry-season and wet-season canopy greenness (EVI) on a fixed 250 m grid across Brazil. Comparing July 2001 against July 2026—the same dry-season window a quarter-century apart—shows where dense dark-green forest thinned into pale pasture and cropland across the Arc of Deforestation and the Cerrado frontier.</p>
+        </div>
+        <aside class="margin-note">
+          <p><strong>Masking note.</strong> All totals are clipped strictly to Brazil’s 27 IBGE state boundaries, excluding ~192,258 km² of border-spill pixels present in earlier unmasked runs.</p>
+        </aside>
+      </div>
+
+      <!-- Paired spatial plate: Macro national + Micro Rondônia -->
+      <figure class="figure-plate">
+        <div class="fig-header">
+          <div class="fig-kicker">Figure 1</div>
+          <div class="fig-title">Dry-season vegetation greenness (EVI), July 2001 vs. July 2026</div>
+          <div class="fig-sub">Drag the divider or use arrow keys. Left: all 27 Brazilian states (Albers equal-area). Right: Rondônia along BR-364, where clearings spread as fishbone ribs off feeder roads while conservation units hold intact.</div>
+        </div>
+
+        <div class="spatial-pair">
+          <div class="spatial-col spatial-macro">
+            <div class="compare compare-transparent" id="cmp-evi" data-map-overlay="evi">
+              <img class="cmp-base" src="assets/evi_2026.webp" alt="Brazil dry-season EVI greenness in July 2026">
+              <div class="cmp-clip">
+                <img src="assets/evi_2001.webp" alt="Brazil dry-season EVI greenness in July 2001">
+              </div>
+              <svg class="map-overlay" aria-hidden="true"></svg>
+              <div class="cmp-line" aria-hidden="true"></div>
+              <button type="button" class="cmp-handle" role="slider" aria-label="Compare national July 2001 and July 2026 greenness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></button>
+              <span class="cmp-label left">Jul 2001</span>
+              <span class="cmp-label right">Jul 2026</span>
+            </div>
+          </div>
+
+          <div class="spatial-col spatial-micro">
+            <div class="compare compare-framed" id="cmp-ro" data-map-overlay="ro">
+              <img class="cmp-base" src="assets/ro_2026.webp" alt="Rondônia dry-season EVI greenness in July 2026">
+              <div class="cmp-clip">
+                <img src="assets/ro_2001.webp" alt="Rondônia dry-season EVI greenness in July 2001">
+              </div>
+              <svg class="map-overlay" aria-hidden="true"></svg>
+              <div class="cmp-line" aria-hidden="true"></div>
+              <button type="button" class="cmp-handle" role="slider" aria-label="Compare Rondônia July 2001 and July 2026 greenness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></button>
+              <span class="cmp-label left">Jul 2001</span>
+              <span class="cmp-label right">Jul 2026</span>
+            </div>
+            <div class="micro-caption">Rondônia detail · BR-364 frontier</div>
+          </div>
+        </div>
+
+        <div class="evi-scale">
+          <span>Lower greenness (bare / dry / cleared)</span>
+          <i class="evi-ramp" aria-hidden="true"></i>
+          <span>Dense canopy</span>
+        </div>
+      </figure>
+
+      <div class="prose-row">
+        <div class="prose">
+          <p>To count persistent vegetation loss, a pixel inside Brazil is flagged once its monthly EVI stays at least 1,500 units below its 2000–2004 seasonal baseline for six consecutive months. Cumulative Brazil-masked loss reaches <strong>438,663 km²</strong> by July 2026—roughly 0.70× the 627,748 km² of Amazon and Cerrado clearing recorded by INPE PRODES.</p>
+          <p>Year-to-year timing diverges sharply from PRODES (<em>r</em> = −0.57 on PRODES August–July years). PRODES peaked in 2003–2004 during frontier clear-cutting, whereas the EVI threshold spikes during severe regional droughts in 2012, 2016, and 2024/25 when standing vegetation browns for half a year.</p>
+        </div>
+        <aside class="margin-note">
+          <p><strong>Attribution test.</strong> Re-dating each confirmed pixel back to its first declining month reduces the 2016 drought excess from 2.13× to 1.40×, though annual correlation remains negative (<em>r</em> = −0.47). Detector v2 is tuned to separate drought browning from clearing.</p>
+        </aside>
+      </div>
+
+      <figure class="figure-plate">
+        <div class="fig-header fig-header-row">
+          <div>
+            <div class="fig-kicker">Figure 2</div>
+            <div class="fig-title">Cumulative and annual vegetation loss vs. INPE PRODES</div>
+            <div class="fig-sub">Brazil-masked EVI detector (2000–Jul 2026) paired with official PRODES Amazon + Cerrado annual clear-cut rates</div>
+          </div>
+          <div class="controls" id="loss-controls">
+            <div class="tab-group" role="group" aria-label="Annual loss timing mode">
+              <button type="button" data-loss-mode="confirmed" aria-pressed="true">Confirmed month</button>
+              <button type="button" data-loss-mode="attribution" aria-pressed="false">Onset attribution</button>
+            </div>
+            <label class="check-ctrl"><input type="checkbox" id="toggle-prodes" checked> Show PRODES</label>
+          </div>
+        </div>
+
+        <div class="chart-pair">
+          <div class="chart-col">
+            <div class="subchart-title">Cumulative Brazil-masked loss (km²)</div>
+            <div class="chart" id="chart-loss-cum"></div>
+            <p class="chart-note" id="cap-loss-cum"></p>
+          </div>
+          <div class="chart-col">
+            <div class="subchart-title">Annual newly flagged loss vs. PRODES (km²/year)</div>
+            <div class="chart" id="chart-loss-annual"></div>
+            <p class="chart-note" id="cap-loss-annual"></p>
+          </div>
+        </div>
+
+        <div class="table-disclosure">
+          <button type="button" class="text-toggle" data-target="tbl-loss" aria-expanded="false">Show Table 1 · Annual loss reconciliation (2000–2026)</button>
+          <div class="table-wrap" id="tbl-loss" hidden></div>
+        </div>
+      </figure>
+
+      <figure class="figure-plate">
+        <div class="fig-header fig-header-row">
+          <div>
+            <div class="fig-kicker">Figure 3</div>
+            <div class="fig-title">Seasonal pace of newly flagged loss, quarter by quarter</div>
+            <div class="fig-sub">Brazil-masked km² added in each quarter ending Jan, Apr, Jul, and Oct. Hover any cell for exact totals.</div>
+          </div>
+          <div class="heat-legend" id="heat-legend"></div>
+        </div>
+        <div class="chart" id="chart-heatmap"></div>
+      </figure>
+    </section>
+
+    <!-- SECTION 2: NATIONAL CROP CENSUS -->
+    <section class="section" id="crops">
+      <div class="section-head">
+        <span class="sec-num">II</span>
+        <h2>A twenty-five-year national crop census from orbit</h2>
+      </div>
+
+      <div class="prose-row">
+        <div class="prose">
+          <p>For every crop year from 2001/02 through 2025/26, a state-by-state Random Forest classifier reads all 23 sixteen-day MODIS composites (September through August) trained on year-matched MapBiomas Collection 10 samples, then applies Bayesian spatial smoothing to assemble a continuous national mosaic.</p>
+          <p>Across the quarter-century, the single clearest continental signal is the northward and eastward advance of double-cropped soy systems across northern Mato Grosso and the MATOPIBA frontier, alongside intensifying sugarcane across São Paulo and southern Minas Gerais.</p>
+        </div>
+        <aside class="margin-note">
+          <p><strong>Core vs. all five crops.</strong> <em>Core cropland</em> sums Soy systems, Sugarcane, and Rice. Coffee and standalone Cotton are tracked separately because noisy pre-2010 coffee labels otherwise distort the early baseline.</p>
+        </aside>
+      </div>
+
+      <!-- Unified Interactive Land-Use Atlas Plate -->
+      <figure class="figure-plate">
+        <div class="fig-header fig-header-row">
+          <div>
+            <div class="fig-kicker">Figure 4</div>
+            <div class="fig-title">National classified land use, 2001/02 to 2025/26</div>
+            <div class="fig-sub">MODIS Sinusoidal projection · 27 state mosaics combined annually · scrub all 25 crop years or compare endpoints directly</div>
+          </div>
+          <div class="controls">
+            <div class="tab-group" role="group" aria-label="Atlas view mode">
+              <button type="button" data-atlas-mode="scrub" aria-pressed="true">Scrub 25 years</button>
+              <button type="button" data-atlas-mode="compare" aria-pressed="false">Compare 2001/02 vs. 2025/26</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="atlas-stage">
+          <div class="atlas-map-col">
+            <!-- Single-year scrubber view -->
+            <div class="atlas-view" id="atlas-scrub-view" data-map-overlay="crop">
+              <img id="tl-img" src="assets/crop_2026.webp" alt="National classified land-use map for crop year 2025/26">
+              <svg class="map-overlay" aria-hidden="true"></svg>
+            </div>
+
+            <!-- Split comparison view (toggled in place, no redundant full-page duplicate) -->
+            <div class="compare compare-transparent" id="cmp-crop" data-map-overlay="crop" hidden>
+              <img class="cmp-base" src="assets/crop_2026.webp" alt="National classified land-use map 2025/26">
+              <div class="cmp-clip">
+                <img src="assets/crop_2002.webp" alt="National classified land-use map 2001/02">
+              </div>
+              <svg class="map-overlay" aria-hidden="true"></svg>
+              <div class="cmp-line" aria-hidden="true"></div>
+              <button type="button" class="cmp-handle" role="slider" aria-label="Compare 2001/02 and 2025/26 classified land-use maps" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></button>
+              <span class="cmp-label left">2001/02</span>
+              <span class="cmp-label right">2025/26</span>
+            </div>
+          </div>
+
+          <div class="atlas-sidebar">
+            <div class="atlas-year-row">
+              <span class="atlas-year-kicker" id="atlas-mode-label">Crop year</span>
+              <span class="atlas-year-val num" id="tl-year">2025/26</span>
+            </div>
+
+            <div class="tl-controls" id="tl-controls">
+              <button type="button" class="play-btn" id="tl-play" aria-label="Play 25-year timelapse">Play</button>
+              <div class="tl-scrub">
+                <input type="range" id="tl-range" min="0" max="24" value="24" aria-label="Select crop year">
+                <div class="ticks"><span>2001/02</span><span>2013/14</span><span>2025/26</span></div>
+              </div>
+            </div>
+
+            <div class="atlas-bars" id="atlas-bars" aria-live="polite"></div>
+
+            <div class="atlas-legend-note">
+              <div class="mini-legend" id="map-legend"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-Era Filmstrip (Edward Tufte small multiples for instant glance) -->
+        <div class="filmstrip-wrap">
+          <div class="filmstrip-label">Four snapshots across the quarter-century (click any frame to inspect)</div>
+          <div class="filmstrip" id="crop-filmstrip"></div>
+        </div>
+      </figure>
+
+      <div class="prose-row">
+        <div class="prose">
+          <p>Plotted against official CONAB crop surveys, the MODIS classifier captures the <strong>trajectory</strong> of Brazilian soy expansion with near-perfect fidelity (<em>r</em> = 0.995 across 25 years), growing 2.40× from 257,764 km² in 2001/02 to 617,808 km² in 2025/26. In absolute area, however, 250 m full-rotation pixels sit 1.42× above CONAB planted area on average, while sugarcane sits 2.44× above CONAB harvested area.</p>
+        </div>
+        <aside class="margin-note">
+          <p><strong>Why separate scales matter.</strong> Plotting rice (10k–24k km²) on soy’s 700k km² axis flattens its trend. Figure 6 gives each secondary class its own honest vertical scale alongside its official benchmark.</p>
+        </aside>
+      </div>
+
+      <figure class="figure-plate">
+        <div class="fig-header fig-header-row">
+          <div>
+            <div class="fig-kicker">Figure 5</div>
+            <div class="fig-title">Major cropland trajectories vs. official CONAB records</div>
+            <div class="fig-sub">Solid lines: MODIS 250 m classifier. Dashed lines: CONAB official planted/harvested area (km²).</div>
+          </div>
+          <div class="controls">
+            <label class="check-ctrl"><input type="checkbox" id="toggle-conab" checked> Show CONAB dashed overlays</label>
+          </div>
+        </div>
+        <div class="chart" id="chart-crops"></div>
+      </figure>
+
+      <figure class="figure-plate">
+        <div class="fig-header">
+          <div class="fig-kicker">Figure 6</div>
+          <div class="fig-title">Secondary crops, pasture, and forest on individual scales</div>
+          <div class="fig-sub">Each panel uses its own vertical axis (km²) with official CONAB or MapBiomas reference curves shown dashed.</div>
+        </div>
+        <div class="multiples-grid" id="multiples-grid"></div>
+
+        <div class="table-disclosure">
+          <button type="button" class="text-toggle" data-target="tbl-crops" aria-expanded="false">Show Table 2 · Annual classified crop areas and CONAB soy (25 crop years)</button>
+          <div class="table-wrap" id="tbl-crops" hidden></div>
+        </div>
+      </figure>
+    </section>
+
+    <!-- SECTION 3: THE EXCHANGE -->
+    <section class="section" id="exchange">
+      <div class="section-head">
+        <span class="sec-num">III</span>
+        <h2>What replaced the canopy: net land-use balance since 2001/02</h2>
+      </div>
+
+      <div class="prose-row">
+        <div class="prose">
+          <p id="p-exchange-1">Anchoring every land-use class to zero change in 2001/02 clarifies how forest, pasture, and cropland trade places.</p>
+          <p id="p-exchange-2">Any single “loss-to-crop ratio” depends heavily on the denominator.</p>
+        </div>
+        <aside class="margin-note">
+          <p><strong>Zero-baseline framing.</strong> Comparing stocks (existing cropland) directly against a cumulative flow (vegetation lost since 2000) conflates two different units. Chart A aligns every series to net change from 2001/02 = 0.</p>
+        </aside>
+      </div>
+
+      <figure class="figure-plate">
+        <div class="fig-header fig-header-row">
+          <div>
+            <div class="fig-kicker">Figure 7</div>
+            <div class="fig-title">Continental land-use balance and relative pace, 2001/02–2025/26</div>
+            <div class="fig-sub">Left: cumulative net change since 2001/02 (km², anchored at 0). Right: indexed growth (2001/02 = 100).</div>
+          </div>
+          <div class="controls">
+            <div class="tab-group" role="group" aria-label="Cropland series definition">
+              <button type="button" data-crop-def="core" aria-pressed="true">Core cropland</button>
+              <button type="button" data-crop-def="all" aria-pressed="false">All 5 crops</button>
+            </div>
+            <label class="check-ctrl"><input type="checkbox" id="toggle-mb-agri" checked> Show MapBiomas</label>
+          </div>
+        </div>
+
+        <div class="chart-pair">
+          <div class="chart-col">
+            <div class="subchart-title">Net change since 2001/02 (km²)</div>
+            <div class="chart" id="chart-exchange"></div>
+            <p class="chart-note" id="cap-exchange"></p>
+          </div>
+          <div class="chart-col">
+            <div class="subchart-title">Indexed trajectory (2001/02 = 100)</div>
+            <div class="chart" id="chart-indexed"></div>
+            <p class="chart-note">Core cropland reaches index 213 while forest falls to 92.1. Pasture peaks at 113.3 in 2023/24 before easing to 103.3.</p>
+          </div>
+        </div>
+
+        <div class="table-disclosure">
+          <button type="button" class="text-toggle" data-target="tbl-exchange" aria-expanded="false">Show Table 3 · Core &amp; all-5 cropland, MapBiomas agriculture, pasture, and forest</button>
+          <div class="table-wrap" id="tbl-exchange" hidden></div>
+        </div>
+      </figure>
+    </section>
+
+    <!-- SECTION 4: AUDIT -->
+    <section class="section" id="audit">
+      <div class="section-head">
+        <span class="sec-num">IV</span>
+        <h2>Audit against official Brazilian benchmarks</h2>
+      </div>
+
+      <div class="prose-row">
+        <div class="prose">
+          <p>Every series in this report is scored directly against official Brazilian reference tables from CONAB and MapBiomas Collection 10 across two independent axes: <strong>trend fidelity</strong> (Pearson <em>r</em> across years) and <strong>area level bias</strong> (mean ratio of mapped area divided by reference area, where 1.00× is unbiased).</p>
+          <p>Four of eleven series achieve strong trend agreement (<em>r</em> ≥ 0.90): Soy vs. CONAB (0.995), Soy vs. MapBiomas (0.979), Forest vs. MapBiomas (0.938), and All-5 Cropland vs. MapBiomas (0.927). Level overestimation at 250 m resolution is systematic and known—and is the exact target of the recipe <code>v3</code> re-sweep.</p>
+        </div>
+        <aside class="margin-note">
+          <p><strong>Reading the calibration plot.</strong> Ideal series sit near the right-center band (<em>r</em> ≥ 0.90 and ratio near 1.0×). Points above 1.0× over-map; points below 1.0× under-map.</p>
+        </aside>
+      </div>
+
+      <figure class="figure-plate">
+        <div class="fig-header">
+          <div class="fig-kicker">Figure 8</div>
+          <div class="fig-title">National benchmark calibration and Mato Grosso soy verification</div>
+          <div class="fig-sub">Left: all 11 audited series plotted by trend correlation (r) against level bias (log scale). Right: Mato Grosso soy across 8 spot-checked crop years against CONAB and MapBiomas.</div>
+        </div>
+
+        <div class="chart-pair">
+          <div class="chart-col">
+            <div class="subchart-title">Trend fidelity (r) vs. area ratio (mapped ÷ reference)</div>
+            <div class="chart" id="chart-calibration"></div>
+            <p class="chart-note">Hover any point for exact years, Pearson r, mean ratio, and median ratio.</p>
+          </div>
+          <div class="chart-col">
+            <div class="subchart-title">Mato Grosso soy spot-check (km²)</div>
+            <div class="chart" id="chart-mt-soy"></div>
+            <p class="chart-note">Mato Grosso soy tracks CONAB from 0.92× in 2001/02 to 1.29× in 2007/08, converging to 1.00–1.13× from 2019/20 onward.</p>
+          </div>
+        </div>
+      </figure>
+
+      <div class="audit-tables">
+        <div class="audit-table-col">
+          <div class="subchart-title">Table 4 · National scorecard vs. CONAB &amp; MapBiomas</div>
+          <div class="table-wrap open-table" id="tbl-audit"></div>
+        </div>
+        <div class="audit-table-col">
+          <div class="subchart-title">Table 5 · Mato Grosso soy exact ratios</div>
+          <div class="table-wrap open-table" id="tbl-mt"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COLOPHON & METHODOLOGICAL NOTES -->
+    <section class="section colophon" id="colophon">
+      <div class="section-head">
+        <span class="sec-num">Notes</span>
+        <h2>Methodology, revisions, and provenance</h2>
+      </div>
+
+      <div class="notes-columns">
+        <div class="note-item">
+          <h3>Why the unmasked 631k km² total was retired</h3>
+          <p>Earlier diagnostic runs tallied pixels across the full rectangular MODIS mosaic without clipping to IBGE state polygons, absorbing ~192,258 km² of non-Brazil pixels along international borders. That lifted the cumulative total to 630,921 km²—coincidentally within 0.5% of PRODES Amazon + Cerrado (627,748 km²). Masking strictly to Brazil’s 27 states yields 438,663 km² (0.70× PRODES) and reveals the drought-driven annual correlation (<em>r</em> = −0.57).</p>
+        </div>
+        <div class="note-item">
+          <h3>Why 250 m MODIS crop areas sit above CONAB</h3>
+          <p>At 250 m resolution (~5.4 ha per pixel), full-rotation footprints absorb field margins, farm roads, headlands, and adjacent mixed plots. National soy averages 1.42× CONAB planted area (1.44× MapBiomas) and sugarcane averages 2.44× CONAB. Recipe <code>v3</code>/<code>v3x</code> (4 spectral bands, 200 trees, tighter Bayesian smoothing, and MapBiomas footprint constraints for sugarcane, coffee, rice, and urban) directly targets these level biases.</p>
+        </div>
+        <div class="note-item">
+          <h3>Weak-label ceiling and spatial validation</h3>
+          <p>Training and holdout points are sampled from homogeneous 8×8 blocks of MapBiomas Collection 10 (30 m annual land cover) rather than independent field plots. Spatially disjoint 0.5° grid splits prevent train/test leakage, and map-stratified Olofsson estimators quantify bias-corrected areas and 95% confidence intervals on audited states (MS, BA, RS, AM).</p>
+        </div>
+        <div class="note-item">
+          <h3>Companion reports and data sources</h3>
+          <p>For pixel-level Legal Amazon deforestation pathways, forest → pasture → soy lags, and Landsat true-colour lenses, see the companion <em>Amazon Frontier Atlas</em>. Automated release gates and state Olofsson tables live in the <em>Ground Truth Scorecard</em>.</p>
+        </div>
+      </div>
+
+      <footer class="provenance" id="footer"></footer>
+    </section>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="status" hidden></div>
+
+  <script>
+/*__JS__*/
+  </script>
+</body>
+</html>

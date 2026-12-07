@@ -1,0 +1,180 @@
+<title>Amazon Frontier Atlas</title>
+<meta name="description" content="Twenty-five crop years of Brazil's Legal Amazon mapped pixel by pixel: where forest was cleared, what replaced it, and how the soy frontier arrived.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=Newsreader:ital,opsz,wght@0,6..72,300..700;1,6..72,300..700&display=swap">
+<style>
+/*__CSS__*/
+</style>
+
+<header class="masthead wrap">
+  <h1>Amazon<span class="line2">Frontier Atlas</span></h1>
+  <p class="lede standfirst">Twenty-five crop years of Brazil's Legal Amazon, from 2001/02 to 2025/26, read pixel by pixel from the same satellite. Where the forest was cleared, what took its place, and how cropland arrived.</p>
+  <p class="byline">Mapped by the agro-predictor land-use classifier on MODIS 250 m imagery, one map per state and crop year, and checked against INPE PRODES, CONAB and MapBiomas. Built <span id="built-date"></span>.</p>
+</header>
+
+<section class="plate hero-plate" id="atlas" aria-label="Interactive map of the Legal Amazon">
+  <div class="map-frame">
+    <img class="poster" src="assets/poster_2026.webp" alt="Land use in the Legal Amazon, crop year 2025/26">
+    <canvas aria-hidden="true"></canvas>
+    <svg aria-hidden="true"></svg>
+    <div class="swipe-handle" hidden></div>
+    <div class="swipe-labels" hidden><span class="swipe-tag tag-left"></span><span class="swipe-tag tag-right"></span></div>
+    <div class="map-hud">
+      <div class="year-dial"><div class="yr num" id="yr">2025/26</div><div class="yr-note" id="yr-note">Crop year September 2025 to August 2026</div></div>
+      <div class="map-tools">
+        <button class="map-btn" type="button" id="btn-reset">Reset view</button>
+        <button class="map-btn" type="button" id="btn-munis" aria-pressed="false">Municipalities</button>
+        <button class="map-btn" type="button" id="btn-ti" aria-pressed="false">Indigenous lands</button>
+        <button class="map-btn" type="button" id="btn-uc" aria-pressed="false">Conservation units</button>
+      </div>
+      <div class="readout" id="readout" hidden></div>
+      <div class="legend" id="legend"></div>
+    </div>
+  </div>
+  <div class="map-controls">
+    <div class="modes" role="group" aria-label="Map view" id="modes"></div>
+    <div class="scrub">
+      <button class="play" type="button" id="play" aria-label="Play the 25 crop years"><svg viewBox="0 0 16 16"><path d="M3 1.5v13l11-6.5z"/></svg></button>
+      <div class="scrub-col">
+        <input type="range" id="year" min="2" max="26" value="26" aria-label="Crop year">
+        <div class="ticks"><span>2001/02</span><span>2007/08</span><span>2013/14</span><span>2019/20</span><span>2025/26</span></div>
+      </div>
+    </div>
+    <div class="compare-row">
+      <label><input type="checkbox" id="cmp"> Compare</label>
+      <label>right side shows <select id="cmp-what">
+        <option value="year">this view in 2001/02</option>
+        <option value="prodes">INPE PRODES, same year</option>
+        <option value="greenness">August greenness, same year</option>
+        <option value="story">land use, same year</option>
+      </select></label>
+      <span id="cmp-note"></span>
+    </div>
+  </div>
+  <div class="scale-line"><span>1 cell ≈ 1.25 km · Albers equal-area · SIRGAS 2000</span><span id="cursor-ll"></span><span>Drag to pan, scroll or pinch to zoom, click a place for its story</span></div>
+</section>
+
+<div class="wrap">
+  <div class="kpis" id="kpis"></div>
+  <details class="guide">
+    <summary>How to read this atlas &amp; key terms</summary>
+    <div class="guide-grid">
+      <div>
+        <b>Crop years (Sep–Aug)</b>
+        <p>Every year runs September to August (e.g. 2025/26 = Sep 2025–Aug 2026) to follow Brazil's soybean harvest cycle. 2025/26 is provisional.</p>
+      </div>
+      <div>
+        <b>Legal Amazon vs. Amazon biome</b>
+        <p>The 9-state Legal Amazon spans both the rainforest (Amazon biome) and the southern savanna (Cerrado), where most cropland sits.</p>
+      </div>
+      <div>
+        <b>Persistent change, not single-year noise</b>
+        <p>A 231 m MODIS pixel counts as cleared only after sustained pasture, crop, or urban readings follow natural cover. Display cells aggregate exact pixel counts into 1.25 km squares.</p>
+      </div>
+      <div>
+        <b>Official checks &amp; acronyms</b>
+        <p><b>PRODES</b> (INPE): official 30 m primary-forest clear-cutting. <b>CONAB</b>: national crop area surveys. <b>MapBiomas</b>: 30 m annual land cover. <b>TI / UC</b>: Indigenous lands &amp; conservation units.</p>
+      </div>
+    </div>
+  </details>
+</div>
+
+<nav class="toc" aria-label="Atlas chapters">
+  <div class="wrap toc-inner">
+    <a href="#atlas">Map</a>
+    <a href="#ledger">1. Ledger</a>
+    <a href="#relay">2. Relay</a>
+    <a href="#biomes">3. Biomes</a>
+    <a href="#states">4. States</a>
+    <a href="#places">5. Places</a>
+    <a href="#lenses">6. Up close</a>
+    <a href="#trust">7. Trust</a>
+    <button type="button" class="theme-btn" id="theme-toggle" aria-label="Toggle light or dark theme">Theme</button>
+  </div>
+</nav>
+
+<main class="wrap">
+  <section class="chapter" id="ledger">
+    <div class="chapter-head">
+      <div class="kicker">Chapter 1 · Annual ledger</div>
+      <h2 id="h-ledger">Clearing rose and fell. Cropland only grew.</h2>
+      <div class="prose" id="p-ledger"></div>
+    </div>
+    <div class="fig-row wide" id="f-clocks"></div>
+    <div class="rail" id="rail"></div>
+    <div class="fig-row" id="f-ledger2"></div>
+  </section>
+
+  <section class="chapter" id="relay">
+    <div class="chapter-head">
+      <div class="kicker">Chapter 2 · The land-use relay</div>
+      <h2 id="h-relay">Forest becomes pasture. Pasture becomes soy.</h2>
+      <div class="prose" id="p-relay"></div>
+    </div>
+    <div class="fig-row wide" id="f-alluvial"></div>
+    <div class="fig-row" id="f-fate"></div>
+    <div class="fig-row" id="f-lag"></div>
+    <div class="fig-row wide" id="f-carpet"></div>
+  </section>
+
+  <section class="chapter" id="biomes">
+    <div class="chapter-head">
+      <div class="kicker">Chapter 3 · Rainforest vs. savanna</div>
+      <h2 id="h-biomes">The clearing is in the rainforest. The crops are in the Cerrado.</h2>
+      <div class="prose" id="p-biomes"></div>
+    </div>
+    <div class="fig-row" id="f-biomes"></div>
+  </section>
+
+  <section class="chapter" id="states">
+    <div class="chapter-head">
+      <div class="kicker">Chapter 4 · State trajectories</div>
+      <h2>Nine states, three kinds of frontier</h2>
+      <div class="prose" id="p-states"></div>
+    </div>
+    <div class="fig-row wide" id="f-comet"></div>
+    <div id="f-multiples"></div>
+    <div class="fig-row wide" id="f-statetable"></div>
+  </section>
+
+  <section class="chapter" id="places">
+    <div class="chapter-head">
+      <div class="kicker">Chapter 5 · Hotspots &amp; protected land</div>
+      <h2>Where the arc runs</h2>
+      <div class="prose" id="p-places"></div>
+    </div>
+    <div class="fig-row wide" id="f-biv"></div>
+    <div class="fig-row wide" id="f-scatter"></div>
+    <div class="boards" id="f-boards"></div>
+    <div class="fig-row" id="f-protect"></div>
+  </section>
+
+  <section class="chapter" id="lenses">
+    <div class="chapter-head">
+      <div class="kicker">Chapter 6 · True-colour ground check</div>
+      <h2>Up close, in true colour</h2>
+      <div class="prose" id="p-lenses"></div>
+    </div>
+    <div class="lenses" id="lens-list"></div>
+  </section>
+
+  <section class="chapter" id="trust">
+    <div class="chapter-head">
+      <div class="kicker">Chapter 7 · Validation &amp; limits</div>
+      <h2>How far to trust it</h2>
+      <div class="prose" id="p-trust"></div>
+    </div>
+    <div class="fig-row" id="f-trust"></div>
+    <div class="notes" id="notes"></div>
+  </section>
+</main>
+
+<footer class="wrap" id="footer"></footer>
+<div class="tooltip" role="status" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3-sankey/0.12.3/d3-sankey.min.js"></script>
+<script>
+/*__JS__*/
+</script>

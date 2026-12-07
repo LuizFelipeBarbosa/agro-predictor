@@ -547,21 +547,109 @@ def _format_area(value: float | None, *, include_unit: bool = False) -> str:
     return f"{formatted} km²" if include_unit else formatted
 
 
+def _ci_covers(row: dict, reference_key: str) -> bool | None:
+    reference = row.get(reference_key)
+    if reference is None:
+        return None
+    low = row["estimated_km2"] - row["ci95_km2"]
+    high = row["estimated_km2"] + row["ci95_km2"]
+    return bool(low <= reference <= high)
+
+
 def _format_state_area_row(row: dict) -> str:
+    covers = _ci_covers(row, "mapbiomas_km2")
+    covers_text = "—" if covers is None else ("yes" if covers else "no")
     return (
         f"| {row['run']} | {row['uf']} | {row['series']} | {row['crop_year_end']} | "
         f"{row['mapbiomas_year']} | {_format_area(row['estimated_km2'])} ± "
         f"{_format_area(row['ci95_km2'])} | {_format_area(row['mapped_km2'])} | "
-        f"{_format_area(row['conab_km2'])} | {_format_area(row['mapbiomas_km2'])} |"
+        f"{_format_area(row['conab_km2'])} | {_format_area(row['mapbiomas_km2'])} | "
+        f"{covers_text} |"
     )
 
 
-def _render_markdown(scorecard: dict) -> str:
+def _render_executive_summary(
+    scorecard: dict,
+    *,
+    gate_failures: list[str] | None = None,
+    gate_checked: bool = False,
+) -> list[str]:
+    lines = ["## Executive summary", ""]
+    if gate_checked:
+        if not gate_failures:
+            lines.append("- **Release gates:** PASS (all configured checks met)")
+        else:
+            lines.append(f"- **Release gates:** FAIL ({len(gate_failures)} threshold(s) missed)")
+            for failure in gate_failures:
+                lines.append(f"  - `{failure}`")
+
+    verdict_counts = {"strong": 0, "partial": 0, "weak": 0}
+    for result in scorecard["crops"].values():
+        verdict = result.get("verdict")
+        if verdict in verdict_counts:
+            verdict_counts[verdict] += 1
+    lines.append(
+        "- **National series verdicts:** "
+        f"{verdict_counts['strong']} strong, "
+        f"{verdict_counts['partial']} partial, "
+        f"{verdict_counts['weak']} weak "
+        f"(out of {len(scorecard['crops'])} series)."
+    )
+
+    soy_conab = scorecard["crops"].get("soy|conab")
+    if soy_conab and soy_conab["r"] is not None and soy_conab["level_ratio_mean"] is not None:
+        lines.append(
+            f"- **Headline crop check (soy vs. CONAB):** r = {soy_conab['r']:.3f}, "
+            f"mean mapped/reference ratio = {soy_conab['level_ratio_mean']:.2f}x."
+        )
+
+    counter = scorecard["counter"]
+    prodes_r = counter["annual_r"]["prodes"]
+    r_note = f"r = {prodes_r:.3f}" if prodes_r is not None else "r = n/a"
+    mask_note = "Brazil-masked" if counter.get("masked") else "unmasked/unspecified"
+    lines.append(
+        f"- **Vegetation-loss counter ({mask_note}):** "
+        f"{counter['total_km2']:,.1f} km² cumulative "
+        f"({counter['total_vs_prodes']:.2f}x PRODES), annual PRODES-year {r_note}."
+    )
+
+    state_rows = scorecard.get("state_areas", [])
+    if state_rows:
+        comparable = [row for row in state_rows if row.get("mapbiomas_km2") is not None]
+        covered = sum(1 for row in comparable if _ci_covers(row, "mapbiomas_km2"))
+        lines.append(
+            f"- **State Olofsson cross-checks:** {len(state_rows)} rows across "
+            f"{len({row['run'] for row in state_rows})} map-stratified runs "
+            f"({covered}/{len(comparable)} have MapBiomas within the 95% CI)."
+        )
+    lines.append(f"- **Holdout runs evaluated:** {len(scorecard['holdouts'])}")
+    return lines
+
+
+def _render_markdown(
+    scorecard: dict,
+    *,
+    gate_failures: list[str] | None = None,
+    gate_checked: bool = False,
+) -> str:
     lines = [
         "# Ground Truth Scorecard",
         "",
         f"Generated: {scorecard['generated_on']}  ",
         f"Label: {scorecard['label']}",
+        "",
+        *_render_executive_summary(
+            scorecard, gate_failures=gate_failures, gate_checked=gate_checked
+        ),
+        "",
+        "## National land-use & crop series",
+        "",
+        (
+            "> **How to read:** `r` is Pearson correlation across years (1.0 = identical trend). "
+            "`Mean/Median ratio` is `mapped ÷ reference` (1.0 = unbiased level; >1.0 over-maps, "
+            "<1.0 under-maps). `Verdict`: **strong** (`r ≥ 0.90`), **partial** (`0.75 ≤ r < 0.90`), "
+            "**weak** (`r < 0.75`)."
+        ),
         "",
         "| Series | Benchmark | Reference | Years | n | r | Mean ratio | Median ratio | Verdict |",
         "|---|---|---|---:|---:|---:|---:|---:|---|",
@@ -584,6 +672,13 @@ def _render_markdown(scorecard: dict) -> str:
         [
             "",
             "## Loss counter",
+            "",
+            (
+                "> **How to read:** Compares the timelapse EVI vegetation-loss detector against "
+                "official INPE PRODES (Amazon + Cerrado). `Drought excess` divides loss in a dry "
+                "year (2016, 2025) by its neighboring years (>1.0 indicates drought false-positives). "
+                "`Attribution` dates confirmed pixels back to their first declining month."
+            ),
             "",
             "| Metric | Value |",
             "|---|---:|",
@@ -625,10 +720,18 @@ def _render_markdown(scorecard: dict) -> str:
                 "## State area cross-check",
                 "",
                 (
-                    "| Run | UF | Series | Crop year end | MapBiomas year | "
-                    "Estimated km² (± CI95) | Mapped km² | CONAB km² | MapBiomas km² |"
+                    "> **How to read:** `Estimated km² (± CI95)` is the Olofsson post-stratified "
+                    "area estimate from map-stratified holdout samples (correcting raw pixel-count "
+                    "bias in `Mapped km²`). `MapBiomas in CI95` checks whether MapBiomas falls "
+                    "inside the 95% confidence interval."
                 ),
-                "|---|---|---|---:|---:|---:|---:|---:|---:|",
+                "",
+                (
+                    "| Run | UF | Series | Crop year end | MapBiomas year | "
+                    "Estimated km² (± CI95) | Mapped km² | CONAB km² | MapBiomas km² | "
+                    "MapBiomas in CI95 |"
+                ),
+                "|---|---|---|---:|---:|---:|---:|---:|---:|:---:|",
             ]
         )
         for row in scorecard["state_areas"]:
@@ -669,7 +772,10 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     scorecard = build_scorecard(root)
     scorecard["label"] = args.label or scorecard["label"]
-    markdown = _render_markdown(scorecard)
+    gate_path = _rooted(root, args.gate)
+    gate_checked = gate_path.is_file()
+    failures = check_gates(scorecard, _load_json(gate_path)) if gate_checked else []
+    markdown = _render_markdown(scorecard, gate_failures=failures, gate_checked=gate_checked)
 
     output_dir = _rooted(root, args.out)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -680,8 +786,6 @@ def main(argv: list[str] | None = None) -> int:
     (output_dir / f"{filename}.md").write_text(markdown, encoding="utf-8")
     print(markdown, end="")
 
-    gate_path = _rooted(root, args.gate)
-    failures = check_gates(scorecard, _load_json(gate_path)) if gate_path.is_file() else []
     for failure in failures:
         print(f"GATE FAILED: {failure}", file=sys.stderr)
     return 1 if failures else 0
