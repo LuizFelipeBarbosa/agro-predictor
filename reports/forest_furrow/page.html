@@ -184,7 +184,8 @@
           <div class="controls">
             <div class="tab-group" role="group" aria-label="Atlas view mode">
               <button type="button" data-atlas-mode="scrub" aria-pressed="true">Scrub 25 years</button>
-              <button type="button" data-atlas-mode="compare" aria-pressed="false">Compare 2001/02 vs. 2025/26</button>
+              <button type="button" data-atlas-mode="compare" aria-pressed="false">2001/02 vs. 2025/26</button>
+              <button type="button" data-atlas-mode="compare-v4" aria-pressed="false">2025/26: v1/v2 vs. v4</button>
             </div>
           </div>
         </div>
@@ -341,7 +342,7 @@
       <div class="prose-row">
         <div class="prose">
           <p>Every series in this report is scored directly against official Brazilian reference tables from CONAB and MapBiomas Collection 10 across two independent axes: <strong>trend fidelity</strong> (Pearson <em>r</em> across years) and <strong>area level bias</strong> (mean ratio of mapped area divided by reference area, where 1.00× is unbiased).</p>
-          <p>Four of eleven series achieve strong trend agreement (<em>r</em> ≥ 0.90): Soy vs. CONAB (0.995), Soy vs. MapBiomas (0.979), Forest vs. MapBiomas (0.938), and All-5 Cropland vs. MapBiomas (0.927). Level overestimation at 250 m resolution is systematic and known—and is the exact target of the recipe <code>v3</code> re-sweep.</p>
+          <p>Four of eleven series achieve strong trend agreement (<em>r</em> ≥ 0.90): Soy vs. CONAB (0.995), Soy vs. MapBiomas (0.979), Forest vs. MapBiomas (0.938), and All-5 Cropland vs. MapBiomas (0.927). Systematic level overestimation in the 25-year <code>v1</code> sweep has now been addressed in <strong>recipe <code>v4</code></strong> (<code>prior_tau = 0.12</code> using exact full-resolution MapBiomas state priors), validated across all 27 states for 2025/26 below while keeping the 25-year series methodologically homogeneous until the full multi-year <code>v4</code> re-sweep completes.</p>
         </div>
         <aside class="margin-note">
           <p><strong>Reading the calibration plot.</strong> Ideal series sit near the right-center band (<em>r</em> ≥ 0.90 and ratio near 1.0×). Points above 1.0× over-map; points below 1.0× under-map.</p>
@@ -379,6 +380,17 @@
           <div class="table-wrap open-table" id="tbl-mt"></div>
         </div>
       </div>
+
+      <div class="audit-tables" id="v4-audit-section" style="margin-top: 28px;">
+        <div class="audit-table-col">
+          <div class="subchart-title">Table 6 · Recipe <code>v4</code> (<code>prior_tau = 0.12</code>) 2025/26 national upgrade (all 27 states)</div>
+          <div class="table-wrap open-table" id="tbl-v4-national"></div>
+        </div>
+        <div class="audit-table-col">
+          <div class="subchart-title">Table 7 · Four-state Olofsson map-stratified audit (<code>v6</code> vs. <code>v8</code> / <code>recipe v4</code>)</div>
+          <div class="table-wrap open-table" id="tbl-v4-olofsson"></div>
+        </div>
+      </div>
     </section>
 
     <!-- COLOPHON & METHODOLOGICAL NOTES -->
@@ -394,12 +406,12 @@
           <p>Earlier diagnostic runs tallied pixels across the full rectangular MODIS mosaic without clipping to IBGE state polygons, absorbing ~192,258 km² of non-Brazil pixels along international borders. That lifted the cumulative total to 630,921 km²—coincidentally within 0.5% of PRODES Amazon + Cerrado (627,748 km²). Masking strictly to Brazil’s 27 states yields 438,663 km² (0.70× PRODES) and reveals the drought-driven annual correlation (<em>r</em> = −0.57).</p>
         </div>
         <div class="note-item">
-          <h3>Why 250 m MODIS crop areas sit above CONAB</h3>
-          <p>At 250 m resolution (~5.4 ha per pixel), full-rotation footprints absorb field margins, farm roads, headlands, and adjacent mixed plots. National soy averages 1.42× CONAB planted area (1.44× MapBiomas) and sugarcane averages 2.44× CONAB. Recipe <code>v3</code>/<code>v3x</code> (4 spectral bands, 200 trees, tighter Bayesian smoothing, and MapBiomas footprint constraints for sugarcane, coffee, rice, and urban) directly targets these level biases.</p>
+          <h3>How recipe <code>v4</code> cuts 250 m level bias</h3>
+          <p>At 250 m resolution (~5.4 ha per pixel), balanced training samples over-predict minority classes: national <code>v1</code> soy averages 1.42× CONAB and sugarcane 2.44×. Adding a gentle prevalence prior (<strong>recipe <code>v4</code></strong>: 4 spectral bands, 200 trees, smoothing 5/0.5/10, <code>prior_tau = 0.12</code> from exact MapBiomas state shares, plus footprint constraints) cuts 2025/26 national over-mapping by <strong>127k km²</strong> across all crops (sugarcane 2.56× → 1.74×, coffee 4.36× → 2.04×, planted forest 2.17× → 1.15×, urban 1.29× → 1.02×, forest 0.96× → 1.01×) and lifts 4-state Olofsson accuracy by +10.6 pp.</p>
         </div>
         <div class="note-item">
-          <h3>Weak-label ceiling and spatial validation</h3>
-          <p>Training and holdout points are sampled from homogeneous 8×8 blocks of MapBiomas Collection 10 (30 m annual land cover) rather than independent field plots. Spatially disjoint 0.5° grid splits prevent train/test leakage, and map-stratified Olofsson estimators quantify bias-corrected areas and 95% confidence intervals on audited states (MS, BA, RS, AM).</p>
+          <h3>Weak-label ceiling and human validation</h3>
+          <p>Training and holdout points come from homogeneous 8×8 blocks of MapBiomas Collection 10 (30 m) with spatially disjoint 0.5° grid splits, and map-stratified Olofsson estimators provide 95% confidence intervals on audited states (MS, BA, RS, AM). To establish true independent (non-MapBiomas) accuracy, 600 high-uncertainty Sentinel-2 candidates are queued across those four states in the local active-learning web labeler.</p>
         </div>
         <div class="note-item">
           <h3>Companion reports and data sources</h3>

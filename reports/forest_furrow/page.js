@@ -1016,7 +1016,7 @@ function drawMtSoyChart(host, mtRows) {
 }
 
 /* ------------------------------------------------------------------ Unified Crop Atlas */
-function initAtlas(crops) {
+function initAtlas(crops, v4CropBar) {
   const img = $("#tl-img");
   const yrBadge = $("#tl-year");
   const modeLbl = $("#atlas-mode-label");
@@ -1133,18 +1133,40 @@ function initAtlas(crops) {
     });
   }
 
+  const cmpBaseImg = compareView.querySelector(".cmp-base");
+  const cmpClipImg = compareView.querySelector(".cmp-clip img");
+  const cmpLeftLbl = compareView.querySelector(".cmp-label.left");
+  const cmpRightLbl = compareView.querySelector(".cmp-label.right");
+
   function setAtlasMode(mode) {
     atlasMode = mode;
     stopPlay();
     $$("[data-atlas-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.atlasMode === mode)));
-    const isCompare = mode === "compare";
+    const isCompare = mode === "compare" || mode === "compare-v4";
     scrubView.hidden = isCompare;
     compareView.hidden = !isCompare;
     tlCtrls.hidden = isCompare;
-    if (isCompare) {
+    if (mode === "compare") {
+      cmpClipImg.src = "assets/crop_2002.webp";
+      cmpClipImg.alt = "National classified land-use map 2001/02";
+      cmpBaseImg.src = "assets/crop_2026.webp";
+      cmpBaseImg.alt = "National classified land-use map 2025/26";
+      cmpLeftLbl.textContent = "2001/02";
+      cmpRightLbl.textContent = "2025/26";
       modeLbl.textContent = "Net change";
       yrBadge.textContent = "01/02 → 25/26";
       renderBars(crops[crops.length - 1], crops[0]);
+      filmBtns.forEach((btn) => btn.setAttribute("aria-current", "false"));
+    } else if (mode === "compare-v4" && v4CropBar) {
+      cmpClipImg.src = "assets/crop_2026.webp";
+      cmpClipImg.alt = "National classified land-use map 2025/26 (baseline)";
+      cmpBaseImg.src = "assets/crop_2026_v4.webp";
+      cmpBaseImg.alt = "National classified land-use map 2025/26 (recipe v4, prior_tau=0.12)";
+      cmpLeftLbl.textContent = "2025/26 baseline";
+      cmpRightLbl.textContent = "2025/26 v4 (τ=0.12)";
+      modeLbl.textContent = "Recipe v4 shift";
+      yrBadge.textContent = "v1/v2 → v4";
+      renderBars(v4CropBar, crops[crops.length - 1]);
       filmBtns.forEach((btn) => btn.setAttribute("aria-current", "false"));
     } else {
       modeLbl.textContent = "Crop year";
@@ -1307,6 +1329,32 @@ async function main() {
       fmt.ratio(r.ratio_mapbiomas),
     ]),
   );
+  if (data.audit.v4_national && data.audit.v4_national.length) {
+    renderTable(
+      $("#tbl-v4-national"),
+      ["Class (27 UFs)", "Old 2026 (×)", "v4 2026 (×)", "Delta km²", "Reference"],
+      data.audit.v4_national.map((r) => [
+        r.class,
+        `${fmt.int(r.old_km2)} (${fmt.ratio(r.old_ratio)})`,
+        `${fmt.int(r.v4_km2)} (${fmt.ratio(r.v4_ratio)})`,
+        fmt.signedInt(r.delta_km2),
+        `${fmt.int(r.ref_km2)} · ${r.ref_source}`,
+      ]),
+    );
+  }
+  if (data.audit.v4_olofsson && data.audit.v4_olofsson.length) {
+    renderTable(
+      $("#tbl-v4-olofsson"),
+      ["State", "Sample OA (v6 → v8)", "Area-Wt OA (±SE)", "Kappa (v6 → v8)", "n"],
+      data.audit.v4_olofsson.map((r) => [
+        r.uf,
+        `${(r.v6_oa * 100).toFixed(1)}% → ${(r.v8_oa * 100).toFixed(1)}%`,
+        r.v8_aw_oa == null ? "—" : `${(r.v8_aw_oa * 100).toFixed(1)}% (±${((r.v8_aw_se || 0) * 100).toFixed(1)}%)`,
+        `${fmt.dec(r.v6_kappa, 3)} → ${fmt.dec(r.v8_kappa, 3)}`,
+        fmt.int(r.n_points),
+      ]),
+    );
+  }
 
   // Interactive chart state
   let lossMode = "confirmed";
@@ -1488,7 +1536,7 @@ async function main() {
   });
   $("#toggle-mb-agri").addEventListener("change", (e) => { showMbAgri = e.target.checked; renderAllCharts(); });
 
-  initAtlas(data.crops);
+  initAtlas(data.crops, data.audit.v4_crop_bar);
   renderAllCharts();
   initNav();
 

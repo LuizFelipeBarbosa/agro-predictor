@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Build the Forest & Furrow national land-use and canopy-loss report.
+"""Build the unified Forest & Furrow research publication.
 
-Reads authoritative local data from `data/timelapse/`, `data/roi/`,
-`output/year-sweep/`, `output/mt-*/`, `output/timelapse/frames/`, and
-`benchmarks/` to generate:
+Consolidates all research outputs from the project into one self-contained
+tabbed site under `output/forest-furrow/site/`:
 
-  output/forest-furrow/site/
-    index.html          self-contained HTML (inlines page.css + page.js)
-    assets/data.json    verified series, tables, benchmarks, and SVG map overlays
-    assets/evi_2001.webp, evi_2026.webp   transparent-ground national EVI frames
-    assets/ro_2001.webp,  ro_2026.webp    paper-ground Rondônia BR-364 closeups
-    assets/crop_2002.webp .. crop_2026.webp  25 transparent-ground crop maps
+  - Tab 1 (Brazil Overview): 27-state MODIS EVI canopy loss (2000–2026) and
+    25-year national classified crop census (2001/02–2025/26).
+  - Tab 2 (Legal Amazon): pixel-by-pixel forest -> pasture -> soy relay,
+    lag distributions, biome split, protected-land barrier, 9 states, and
+    top frontier municipalities from `output/amazon-report/`.
+  - Tab 3 (Ground Checks): 7 high-resolution Landsat true-colour lenses
+    (2001 / 2011 / 2025) with site land-use trajectories.
+  - Tab 4 (Audit & Methods): 11-series national benchmark calibration,
+    Mato Grosso soy verification, 42 state-level Olofsson 95% CI cross-checks
+    from `output/scorecard/`, Legal Amazon PRODES calibration, recipes,
+    revision history, and provenance.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -35,12 +40,25 @@ REPO = BUILD.parents[1]
 OUTPUT = REPO / "output"
 SITE = OUTPUT / "forest-furrow" / "site"
 ASSETS = SITE / "assets"
+AMAZON_ASSETS = OUTPUT / "amazon-report" / "site" / "assets"
 
 YEARS = tuple(range(2002, 2027))
 SOY_CLASSES = ("Soybean", "Soy_Corn", "Soy_Cotton", "Soy_Fallow", "Soy_Millet", "Soy_Sorghum")
 CORE_CROP_CLASSES = (*SOY_CLASSES, "Sugarcane", "Rice")
 ALL_CROP_CLASSES = (*CORE_CROP_CLASSES, "Cotton", "Coffee")
 MT_CHECK_YEARS = (2002, 2008, 2012, 2015, 2020, 2024, 2025, 2026)
+LA_STATES = ("MT", "PA", "RO", "MA", "TO", "AM", "AC", "RR", "AP")
+LA_STATE_NAMES = {
+    "MT": "Mato Grosso",
+    "PA": "Pará",
+    "RO": "Rondônia",
+    "MA": "Maranhão",
+    "TO": "Tocantins",
+    "AM": "Amazonas",
+    "AC": "Acre",
+    "RR": "Roraima",
+    "AP": "Amapá",
+}
 
 # Warm archival paper RGB used behind alpha=0 pixels to avoid dark fringes during resampling.
 PAPER_RGB: tuple[int, int, int] = (248, 246, 241)
@@ -74,7 +92,7 @@ RO_TARGET_W = 900
 CROP_TARGET_W = 1040
 
 
-def _read_json(path: Path) -> dict:
+def _read_json(path: Path) -> dict | list:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -140,10 +158,7 @@ def _compare(model: dict[int, float], ref: dict[int, float]) -> dict:
 
 
 def _clean_evi_frame(src_png: Path, mask_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Remove baked-in white date/counter text from a national _nb EVI PNG.
-
-    Returns (rgb_array, boolean_land_mask) at the frame's native resolution.
-    """
+    """Remove baked-in white date/counter text from a national _nb EVI PNG."""
     arr = np.asarray(Image.open(src_png).convert("RGB")).copy()
     h, w, _ = arr.shape
     if mask_2d.shape != (h, w):
@@ -154,11 +169,8 @@ def _clean_evi_frame(src_png: Path, mask_2d: np.ndarray) -> tuple[np.ndarray, np
     else:
         land = mask_2d.astype(bool)
 
-    # Clear pixels outside Brazil to warm paper RGB so alpha-edge resampling has no dark halo.
     arr[~land] = PAPER_RGB
 
-    # Inside the top/bottom text bands, replace bright neutral-white text strokes overlapping
-    # Roraima (top) or Rio Grande do Sul (bottom) with local neighborhood medians.
     text_zone = np.zeros((h, w), dtype=bool)
     text_zone[:170, :620] = True
     text_zone[h - 170 :, :1600] = True
@@ -189,6 +201,7 @@ def _clean_evi_frame(src_png: Path, mask_2d: np.ndarray) -> tuple[np.ndarray, np
 def _rondonia_crop_box(img_h: int, img_w: int) -> tuple[int, int, int, int]:
     """Compute pixel bounding box of Rondônia (+ margin) on the national EVI frame."""
     grid = _read_json(REPO / "data/timelapse/grid.json")
+    assert isinstance(grid, dict)
     ro = gpd.read_file(REPO / "data/roi/ro_boundary.geojson").to_crs(grid["crs_wkt"])
     xmin, ymin, xmax, ymax = ro.total_bounds
     pad = 120_000.0
@@ -203,12 +216,7 @@ def _rondonia_crop_box(img_h: int, img_w: int) -> tuple[int, int, int, int]:
     return (c0, r0, c1, r1)
 
 
-def _geom_to_svg_paths(
-    geom,
-    to_px,
-    min_ring_pts: int = 4,
-) -> list[str]:
-    """Convert a Shapely Polygon/MultiPolygon into compact SVG path strings."""
+def _geom_to_svg_paths(geom, to_px, min_ring_pts: int = 4) -> list[str]:
     if geom.is_empty:
         return []
     polys: list[Polygon] = []
@@ -253,8 +261,8 @@ def build_map_overlays(
         crs=frames[0].crs,
     )
 
-    # 1. EVI Albers space
     grid = _read_json(REPO / "data/timelapse/grid.json")
+    assert isinstance(grid, dict)
     t = grid["transform"]
     dx, x0, dy, y0 = float(t[0]), float(t[2]), float(t[4]), float(t[5])
     src_w, src_h = evi_src_size
@@ -271,7 +279,6 @@ def build_map_overlays(
         simp = geom.simplify(7000.0, preserve_topology=True)
         evi_paths.extend(_geom_to_svg_paths(simp, albers_to_evi))
 
-    # 2. Rondônia zoomed crop space (same Albers CRS, mapped into ro_box)
     c0, r0, c1, r1 = ro_box
     ro_w, ro_h = ro_target_size
     src_sx = src_w / float(grid["width"])
@@ -285,7 +292,6 @@ def build_map_overlays(
             (gy - r0) / (r1 - r0) * ro_h,
         )
 
-    # Clip states to slightly padded Rondônia Albers window so SVG stays lean
     rx0 = x0 + (c0 / src_sx) * dx
     rx1 = x0 + (c1 / src_sx) * dx
     ry0 = y0 + (r0 / src_sy) * dy
@@ -303,7 +309,6 @@ def build_map_overlays(
             simp = clipped.simplify(2500.0, preserve_topology=True)
             ro_paths.extend(_geom_to_svg_paths(simp, albers_to_ro))
 
-    # 3. Crop mosaic MODIS Sinusoidal space
     sample_tif = OUTPUT / f"year-sweep/{YEARS[-1]}/brazil_class_mosaic_{YEARS[-1]}.tif"
     crop_w, crop_h = crop_target_size
     with rasterio.open(sample_tif) as ds:
@@ -322,8 +327,6 @@ def build_map_overlays(
         simp = geom.simplify(7000.0, preserve_topology=True)
         crop_paths.extend(_geom_to_svg_paths(simp, sinu_to_crop))
 
-    # Geographic place labels projected cleanly into each coordinate space
-    # Nudged clear of the default 50% curtain-compare divider line
     nat_label_specs = [
         ("Amazonas", -64.2, -4.3),
         ("Rondônia", -63.0, -10.9),
@@ -386,7 +389,6 @@ def build_evi_images() -> tuple[dict, tuple[int, int], tuple[int, int, int, int]
         h, w, _ = clean_rgb.shape
         src_size = (w, h)
 
-        # Transparent national RGBA WebP (RGB outside Brazil already set to PAPER_RGB to prevent halos)
         alpha = (land.astype(np.uint8)) * 255
         rgba = np.dstack([clean_rgb, alpha])
         im_rgba = Image.fromarray(rgba, mode="RGBA")
@@ -396,7 +398,6 @@ def build_evi_images() -> tuple[dict, tuple[int, int], tuple[int, int, int, int]
         )
         meta["national_size"] = [EVI_TARGET_W, target_h]
 
-        # Rondônia crop: paper-tinted neutral outside Brazil so Bolivia sits calmly on paper
         ro_rgb = clean_rgb.copy()
         ro_rgb[~land] = FOREIGN_GROUND_RGB
         im_ro_full = Image.fromarray(ro_rgb, mode="RGB")
@@ -439,6 +440,346 @@ def build_crop_maps() -> dict:
     return {"crop_map_size": [CROP_TARGET_W, target_h]}
 
 
+def copy_lens_images() -> int:
+    """Copy the 7x3 Landsat true-colour WebPs from amazon-report into Forest & Furrow assets."""
+    src_root = AMAZON_ASSETS / "lens"
+    if not src_root.exists():
+        return 0
+    copied = 0
+    for site_dir in sorted(p for p in src_root.iterdir() if p.is_dir()):
+        dst_dir = ASSETS / "lens" / site_dir.name
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for yr in ("2001", "2011", "2025"):
+            src_img = site_dir / f"landsat_{yr}.webp"
+            if src_img.exists():
+                shutil.copy2(src_img, dst_dir / src_img.name)
+                copied += 1
+    return copied
+
+
+def build_amazon_data() -> dict | None:
+    """Extract Legal Amazon trajectories, relay, biomes, protected areas, states, munis, lenses."""
+    data_path = AMAZON_ASSETS / "data.json"
+    if not data_path.exists():
+        return None
+    ad = _read_json(data_path)
+    assert isinstance(ad, dict)
+    regions = ad["regions"]
+    la = regions["la"]
+    years: list[int] = ad["meta"]["years"]
+
+    # Official PRODES Amazon total across the 9 Legal Amazon states by year (2002..2025)
+    prodes_am_by_state = ad["official"]["prodes_amazon"]
+    prodes_am_br = []
+    for y in years:
+        vals = [float(st_map[str(y)]) for st_map in prodes_am_by_state.values() if str(y) in st_map]
+        prodes_am_br.append(round(sum(vals), 1) if vals else None)
+
+    annual = []
+    c_orig = la["crop_new_by_origin"]
+    for i, y in enumerate(years):
+        annual.append(
+            {
+                "year": y,
+                "crop_year": f"{y - 1}/{str(y)[2:]}",
+                "loss_forest": round(float(la["loss_forest"][i]), 1),
+                "loss_forest_pd": round(float(la["loss_forest_pd"][i]), 1),
+                "loss_savanna": round(float(la["loss_savanna"][i]), 1),
+                "prodes_amazon": prodes_am_br[i],
+                "crop_new": round(float(la["crop_new"][i]), 1),
+                "crop_from_forest": round(float(c_orig["forest cleared"][i]), 1),
+                "crop_from_savanna": round(float(c_orig["savanna cleared"][i]), 1),
+                "crop_from_pasture": round(float(c_orig["anthropic at start"][i]), 1),
+                "regrowth": round(float(la["regrowth"][i]), 1),
+            }
+        )
+
+    # Relay & origin breakdowns
+    pathway_order = [
+        ("pasture", "Pasture"),
+        ("unstable", "Unstable / mosaic"),
+        ("crop via pasture", "Crop via pasture"),
+        ("direct to crop", "Direct to crop"),
+        ("provisional", "Provisional (recent)"),
+        ("crop, timing uncertain", "Crop, timing uncertain"),
+        ("regrew", "Regrew to canopy"),
+    ]
+    fate_forest = [
+        {"key": k, "label": lbl, "km2": round(float(la["pathway"].get(k, 0.0)), 1)}
+        for k, lbl in pathway_order
+    ]
+
+    origin_order = [
+        ("anthropic at start", "Already pasture / anthropic in 2001/02"),
+        ("forest cleared", "Cleared forest (2002–2026)"),
+        ("savanna cleared", "Cleared savanna / Cerrado"),
+        ("unresolved", "Unresolved / mixed transition"),
+        ("wetland cleared", "Cleared wetland"),
+    ]
+    crop_origin = [
+        {"key": k, "label": lbl, "km2": round(float(la["origin"].get(k, 0.0)), 1)}
+        for k, lbl in origin_order
+    ]
+
+    # Years-to-crop lag histograms (0..19 years)
+    lag_forest = [round(float(v), 1) for v in la["lag_exact_forest"][:20]]
+    lag_savanna = [round(float(v), 1) for v in la["lag_exact_savanna"][:20]]
+
+    # Biome split (Amazon rainforest vs Cerrado savanna inside Legal Amazon)
+    biomes = []
+    for key, label in (("biome:amazon", "Amazon rainforest"), ("biome:cerrado", "Cerrado savanna")):
+        r = regions[key]
+        fl = sum(r["loss_forest"]) + r["loss_forest_undated"]
+        sl = sum(r["loss_savanna"]) + r["loss_savanna_undated"]
+        cn = sum(r["crop_new"]) + r["crop_new_undated"]
+        biomes.append(
+            {
+                "id": key.split(":")[1],
+                "label": label,
+                "area_km2": round(float(r["area_km2"]), 1),
+                "forest_loss_km2": round(float(fl), 1),
+                "savanna_loss_km2": round(float(sl), 1),
+                "new_crop_km2": round(float(cn), 1),
+                "crop_2002_km2": round(float(r["raw"]["cropland"][0]), 1),
+                "crop_2026_km2": round(float(r["raw"]["cropland"][-1]), 1),
+            }
+        )
+
+    # Protected-land barrier inside Amazon biome
+    prot_specs = [
+        ("protect:amazon:unprotected", "Unprotected land"),
+        ("protect:amazon:sustainable", "Sustainable-use UCs"),
+        ("protect:amazon:strict", "Strict conservation units"),
+        ("protect:amazon:indigenous", "Indigenous lands (TI)"),
+    ]
+    protected = []
+    for key, label in prot_specs:
+        r = regions[key]
+        area = float(r["area_km2"])
+        fl = float(sum(r["loss_forest"]) + r["loss_forest_undated"])
+        cn = float(sum(r["crop_new"]) + r["crop_new_undated"])
+        protected.append(
+            {
+                "id": key.split(":")[-1],
+                "label": label,
+                "area_km2": round(area, 1),
+                "forest_loss_km2": round(fl, 1),
+                "loss_pct": round((fl / area) * 100.0, 2) if area else 0.0,
+                "new_crop_km2": round(cn, 1),
+            }
+        )
+
+    # Nine Legal Amazon states
+    states = []
+    for uf in LA_STATES:
+        r = regions[f"state:{uf}"]
+        fl = float(sum(r["loss_forest"]) + r["loss_forest_undated"])
+        sl = float(sum(r["loss_savanna"]) + r["loss_savanna_undated"])
+        cn = float(sum(r["crop_new"]) + r["crop_new_undated"])
+        c02 = float(r["raw"]["cropland"][0])
+        c26 = float(r["raw"]["cropland"][-1])
+        p02 = float(r["raw"]["pasture"][0])
+        p26 = float(r["raw"]["pasture"][-1])
+        states.append(
+            {
+                "uf": uf,
+                "name": LA_STATE_NAMES[uf],
+                "area_km2": round(float(r["area_km2"]), 1),
+                "forest_loss_km2": round(fl, 1),
+                "savanna_loss_km2": round(sl, 1),
+                "new_crop_km2": round(cn, 1),
+                "crop_2002_km2": round(c02, 1),
+                "crop_2026_km2": round(c26, 1),
+                "crop_delta_km2": round(c26 - c02, 1),
+                "pasture_2002_km2": round(p02, 1),
+                "pasture_2026_km2": round(p26, 1),
+            }
+        )
+
+    # Top municipalities from munis.json
+    top_clearing = []
+    top_cropland = []
+    munis_path = AMAZON_ASSETS / "munis.json"
+    if munis_path.exists():
+        munis = _read_json(munis_path)
+        assert isinstance(munis, list)
+
+        def _pack_muni(m: dict) -> dict:
+            return {
+                "name": m["name"],
+                "uf": m["uf"],
+                "area_km2": round(float(m.get("la_km2", m.get("area_km2", 0.0))), 0),
+                "loss_total": round(float(m.get("loss_total", 0.0)), 1),
+                "crop_new_total": round(float(m.get("crop_new_total", 0.0)), 1),
+                "crop_2026": round(float(m.get("crop26", 0.0)), 1),
+                "prodes_0825": round(float(m.get("prodes_0825", 0.0)), 1),
+            }
+
+        top_clearing = [
+            _pack_muni(m)
+            for m in sorted(munis, key=lambda x: float(x.get("loss_total", 0.0)), reverse=True)[:12]
+        ]
+        top_cropland = [
+            _pack_muni(m)
+            for m in sorted(munis, key=lambda x: float(x.get("crop_new_total", 0.0)), reverse=True)[
+                :12
+            ]
+        ]
+
+    # Calibration table (top 8 parameter sets by objective) + sensitivity + placebo + gates
+    cal_rows = []
+    for row in ad["calibration"]["table"][:8]:
+        sc = row["scores"]
+        cal_rows.append(
+            {
+                "params": row["params"],
+                "lag": row["lag"],
+                "objective": round(float(row["objective"]), 3),
+                "br_ratio": round(float(sc["BR"]["ratio"]), 2),
+                "br_r": round(float(sc["BR"]["r1" if row["lag"] == 1 else "r0"]), 2),
+                "mt_ratio": round(float(sc["MT"]["ratio"]), 2),
+                "mt_r": round(float(sc["MT"]["r1" if row["lag"] == 1 else "r0"]), 2),
+                "pa_ratio": round(float(sc["PA"]["ratio"]), 2),
+                "pa_r": round(float(sc["PA"]["r1" if row["lag"] == 1 else "r0"]), 2),
+                "ro_ratio": round(float(sc["RO"]["ratio"]), 2),
+                "ro_r": round(float(sc["RO"]["r1" if row["lag"] == 1 else "r0"]), 2),
+                "am_ratio": round(float(sc["AM"]["ratio"]), 2),
+                "am_r": round(float(sc["AM"]["r1" if row["lag"] == 1 else "r0"]), 2),
+            }
+        )
+
+    best = ad["calibration"]["best"]
+    best_br = best["scores"]["BR"]
+    best_r = best_br["r1" if best["lag"] == 1 else "r0"]
+
+    # Lenses (7 true-colour ground-check sites)
+    lenses_out = []
+    lenses_path = AMAZON_ASSETS / "lenses.json"
+    if lenses_path.exists():
+        raw_lenses = _read_json(lenses_path)
+        assert isinstance(raw_lenses, list)
+        # Order to start with Sorriso (forest-to-soy signature) then geographic arc
+        preferred = [
+            "sorriso",
+            "rondonia",
+            "br163",
+            "xingu_cattle",
+            "querencia",
+            "balsas",
+            "amacro",
+        ]
+        by_id = {item["id"]: item for item in raw_lenses}
+        ordered = [by_id[i] for i in preferred if i in by_id] + [
+            item for item in raw_lenses if item["id"] not in preferred
+        ]
+        for item in ordered:
+            lenses_out.append(
+                {
+                    "id": item["id"],
+                    "title": item["title"],
+                    "place": item["place"],
+                    "loss_km2": round(float(item["loss_km2"]), 1),
+                    "crop_gain_km2": round(float(item["crop_gain_km2"]), 1),
+                    "epochs": item["epochs"],
+                    "series": {
+                        k: [round(float(v), 1) for v in vals] for k, vals in item["series"].items()
+                    },
+                }
+            )
+
+    la_forest_loss = round(float(sum(la["loss_forest"]) + la["loss_forest_undated"]), 1)
+    la_savanna_loss = round(float(sum(la["loss_savanna"]) + la["loss_savanna_undated"]), 1)
+    la_new_crop = round(float(sum(la["crop_new"]) + la["crop_new_undated"]), 1)
+    placebo = ad["validation"]["placebo"]
+    sens_rows = ad["validation"]["sensitivity"]["rows"]
+    median_lag = float(sens_rows[0]["median_lag_years"]) if sens_rows else 3.0
+    gates_passed = sum(1 for g in ad.get("gates", []) if g.get("pass"))
+
+    return {
+        "headline": {
+            "area_km2": round(float(la["area_km2"]), 0),
+            "forest_loss_km2": la_forest_loss,
+            "savanna_loss_km2": la_savanna_loss,
+            "new_crop_km2": la_new_crop,
+            "crop_2002_km2": round(float(la["raw"]["cropland"][0]), 1),
+            "crop_2026_km2": round(float(la["raw"]["cropland"][-1]), 1),
+            "crop_mult": round(
+                float(la["raw"]["cropland"][-1]) / float(la["raw"]["cropland"][0]), 2
+            ),
+            "median_lag_years": median_lag,
+            "cal_params": best["params"],
+            "cal_ratio": round(float(best_br["ratio"]), 2),
+            "cal_r": round(float(best_r), 2),
+            "placebo_forest_km2": round(float(placebo["forest_km2"]), 0),
+            "placebo_loss_km2": round(float(placebo["loss_km2"]), 1),
+            "placebo_rate_pct_yr": round(float(placebo["rate_pct_per_year"]), 5),
+            "gates_passed": gates_passed,
+            "gates_total": len(ad.get("gates", [])),
+        },
+        "annual": annual,
+        "fate_forest": fate_forest,
+        "crop_origin": crop_origin,
+        "lag_forest": lag_forest,
+        "lag_savanna": lag_savanna,
+        "biomes": biomes,
+        "protected": protected,
+        "states": states,
+        "top_clearing": top_clearing,
+        "top_cropland": top_cropland,
+        "calibration": cal_rows,
+        "lenses": lenses_out,
+    }
+
+
+def build_scorecard_olofsson() -> dict | None:
+    """Load the latest Ground Truth Scorecard JSON for state-level Olofsson 95% CI cross-checks."""
+    sc_dir = OUTPUT / "scorecard"
+    if not sc_dir.exists():
+        return None
+    # Prefer v4-audit or latest timestamped json
+    candidates = sorted(sc_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not candidates:
+        return None
+    sc_path = candidates[0]
+    sc = _read_json(sc_path)
+    assert isinstance(sc, dict)
+
+    rows = []
+    in_ci = 0
+    for r in sc.get("state_areas", []):
+        est = float(r["estimated_km2"])
+        ci = float(r["ci95_km2"])
+        mb = None if r.get("mapbiomas_km2") is None else float(r["mapbiomas_km2"])
+        cb = None if r.get("conab_km2") is None else float(r["conab_km2"])
+        inside = mb is not None and (est - ci) <= mb <= (est + ci)
+        if inside:
+            in_ci += 1
+        rows.append(
+            {
+                "run": r["run"],
+                "uf": r["uf"],
+                "series": r["series"],
+                "version": r["run"].split("-")[-1],
+                "estimated_km2": round(est, 1),
+                "ci95_km2": round(ci, 1),
+                "mapped_km2": round(float(r["mapped_km2"]), 1),
+                "conab_km2": None if cb is None else round(cb, 1),
+                "mapbiomas_km2": None if mb is None else round(mb, 1),
+                "in_ci95": inside,
+            }
+        )
+
+    return {
+        "source_file": sc_path.name,
+        "generated_on": sc.get("generated_on"),
+        "label": sc.get("label"),
+        "holdout_runs": len(sc.get("holdouts", {})),
+        "in_ci95_count": in_ci,
+        "total_rows": len(rows),
+        "rows": rows,
+    }
+
+
 def build_data() -> dict:
     """Assemble every verified series, table, and benchmark comparison from local files."""
     masked = _read_json(REPO / "data/timelapse/counter.json")
@@ -447,6 +788,8 @@ def build_data() -> dict:
     prodes = _read_json(REPO / "benchmarks/prodes_annual.json")
     conab = _read_json(REPO / "benchmarks/conab_state_series.json")
     mapbiomas = _read_json(REPO / "benchmarks/mapbiomas_state_series.json")
+    assert isinstance(masked, dict) and isinstance(attribution, dict) and isinstance(legacy, dict)
+    assert isinstance(prodes, dict) and isinstance(conab, dict) and isinstance(mapbiomas, dict)
 
     mv: dict[str, float] = {k: float(v) for k, v in masked["values"].items()}
     lv: dict[str, float] = {k: float(v) for k, v in legacy["values"].items()}
@@ -461,7 +804,6 @@ def build_data() -> dict:
         int(y): round(float(v), 1) for y, v in attribution.get("by_prodes_year", {}).items()
     }
 
-    # PRODES Amazon + Cerrado annual series (splitting pre-2013 biennial Cerrado evenly).
     prodes_am = {int(y): float(v) for y, v in prodes["series"]["amazon"]["BR"].items()}
     prodes_ce_raw = {int(y): float(v) for y, v in prodes["series"]["cerrado"]["BR"].items()}
     cutoff = int(prodes["cerrado_biennial_until"])
@@ -544,7 +886,9 @@ def build_data() -> dict:
         )
     }
     for y in YEARS:
-        st = _read_json(OUTPUT / f"year-sweep/{y}/national_legend_{y}.json")["stats"]
+        leg = _read_json(OUTPUT / f"year-sweep/{y}/national_legend_{y}.json")
+        assert isinstance(leg, dict)
+        st = leg["stats"]
         soy = sum(float(st.get(c, {}).get("km2", 0.0)) for c in SOY_CLASSES)
         cane = float(st.get("Sugarcane", {}).get("km2", 0.0))
         rice = float(st.get("Rice", {}).get("km2", 0.0))
@@ -635,7 +979,9 @@ def build_data() -> dict:
         ap = OUTPUT / f"mt-{y - 1}-{y}/areas.json"
         if not ap.exists():
             continue
-        rows = _read_json(ap).get("rows", [])
+        ap_data = _read_json(ap)
+        assert isinstance(ap_data, dict)
+        rows = ap_data.get("rows", [])
         mt_soy = sum(float(r.get("km2", 0.0)) for r in rows if r.get("name") in SOY_CLASSES)
         c_val = conab["series"]["soy"]["MT"].get(str(y))
         m_val = mapbiomas["series"]["Soybean"]["MT"].get(str(y))
@@ -662,7 +1008,7 @@ def build_data() -> dict:
         "meta": {
             "built": datetime.now(tz=UTC).date().isoformat(),
             "commit": _git_short_head(),
-            "edition": "Brazil-masked counter & 25-year national census",
+            "edition": "Unified Research Publication (Brazil Overview · Legal Amazon · Ground Checks · Audit)",
             "loss_start": months[0],
             "loss_end": months[-1],
             "crop_years": len(YEARS),
@@ -715,9 +1061,11 @@ def build_data() -> dict:
             "quarters": quarters,
         },
         "crops": crop_rows,
+        "amazon": build_amazon_data(),
         "audit": {
             "scorecard": audit_table,
             "mt_soy": mt_soy_checks,
+            "olofsson": build_scorecard_olofsson(),
         },
     }
 
@@ -745,7 +1093,6 @@ def main(argv: list[str] | None = None) -> int:
         print("Rendering 25 annual transparent-ground national land-use mosaics...")
         crop_meta = build_crop_maps()
     else:
-        # Derive sizes cleanly from existing assets/files for --html-only rebuilds
         src = OUTPUT / "timelapse/frames/national/natural/2026-07_nb.png"
         with Image.open(src) as im:
             evi_src_size = im.size
@@ -757,6 +1104,9 @@ def main(argv: list[str] | None = None) -> int:
         with rasterio.open(sample_tif) as ds:
             crop_h = round(CROP_TARGET_W * (ds.height / ds.width))
         crop_meta = {"crop_map_size": [CROP_TARGET_W, crop_h]}
+
+    lens_count = copy_lens_images()
+    print(f"Synced {lens_count} Landsat true-colour lens frames...")
 
     data = build_data()
     data["meta"].update(evi_meta)
