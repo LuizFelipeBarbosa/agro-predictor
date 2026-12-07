@@ -13,6 +13,20 @@ forest on labeled time series, classifies every pixel, applies Bayesian
 smoothing, and produces a labeled land-use map as cloud-optimized GeoTIFFs,
 plus per-class area statistics and accuracy reports.
 
+## Repository layout
+
+| Path | What lives here |
+|---|---|
+| `src/agro_predictor/` | Core Python package: CLI, `sits` classification pipeline, MapBiomas sampling, postprocessing, area & Olofsson validation, `labeler/` FastAPI backend, and `timelapse/` EVI loss counter |
+| `web/` | React + TypeScript + MapLibre SPA for the active-learning web labeler |
+| `reports/amazon_atlas/` | Source pipeline and HTML/CSS/JS templates for the interactive **Amazon Frontier Atlas** (builds into `output/amazon-report/site/`) |
+| `reports/forest_furrow/` | Reproducible source and builder for the **Forest & Furrow** corrected national report (builds into `output/forest-furrow/site/`) |
+| `scripts/` | Active national sweep drivers, mosaic builder, holdout generator, scorecard, and detector sweep (`scripts/legacy/` holds older one-off drivers; see `scripts/README.md`) |
+| `benchmarks/` | Official IBGE, CONAB, MapBiomas, and PRODES reference JSONs, release gates (`scorecard_gates.json`), and schema validator |
+| `tests/` | Pure-Python test suite (runs without R) |
+| `data/` | Tracked labels (`data/labels/labels.csv`, `frozen/`) plus gitignored caches, timelapse grids, and generated label CSVs |
+| `output/` | Gitignored run outputs, national mosaics (`year-sweep/`), scorecards (`scorecard/`), timelapse videos, and the built Amazon Frontier Atlas (`amazon-report/site/`) |
+
 ## How it works
 
 ### The classification pipeline
@@ -140,15 +154,19 @@ hard dependency — everything raster/tabular around the core workflow
 
 `config.RECIPES` keeps model and postprocessing settings reproducible:
 
-| Recipe | Bands | Trees | Smoothing: window / neighbor fraction / strength | Footprint constraints | Legend |
-|---|---|---:|---|---|---|
-| `v1` | NDVI, EVI | 100 | sits defaults: 9 / 0.5 / 20 | Urban | `mb-c10-v2` |
-| `v3` | NDVI, EVI, NIR, MIR | 200 | 5 / 0.5 / 10 | Urban, Sugarcane, Coffee, Rice | `mb-c10-v3` |
+| Recipe | Bands | Trees | Smoothing: window / neighbor fraction / strength | Prior `tau` | Footprint constraints | Legend |
+|---|---|---:|---|---:|---|---|
+| `v1` | NDVI, EVI | 100 | sits defaults: 9 / 0.5 / 20 | — | Urban | `mb-c10-v2` |
+| `v3` | NDVI, EVI, NIR, MIR | 200 | 5 / 0.5 / 10 | — | Urban (2 km), Sugarcane (2 km), Coffee (1 km), Rice (3 km) | `mb-c10-v3` |
+| `v3x` | NDVI, EVI, NIR, MIR | 200 | 5 / 0.5 / 10 | — | Urban (2 km), Sugarcane (2 km), Coffee (1 km), Rice (3 km) | `mb-c10-v3x` (+`Other_Crop`) |
+| `v4` | NDVI, EVI, NIR, MIR | 200 | 5 / 0.5 / 10 | `0.12` | Urban (2 km), Sugarcane (2 km), Coffee (1 km), Rice (3 km) | `mb-c10-v3` |
 
 The 2002–2025 historical national runs used `v1`; its unset smoothing fields
-delegate to the sits defaults shown above. `scripts/recipe_v3.env` selects
-`v3` and supplies the sample quotas and run suffix used by
-`scripts/run_year.sh` and `scripts/run_all_years.sh` for the current re-sweep.
+delegate to the sits defaults shown above. `scripts/recipe_v4.env` selects
+`v4` (which adds the empirically tuned `prior_tau = 0.12` prevalence prior
+evaluated via `scripts/sweep_prior_tau.py`, cutting 4-state area MAPE ~3.8×
+while lifting sample OA +10.8pp over `v3` with zero retraining);
+`scripts/recipe_v3.env` remains available for the unprioritized baseline.
 
 ## Legend mb-c10-v3
 
@@ -414,12 +432,33 @@ reference file records sources, retrieval date, units, notes, and its series;
 uv run python scripts/score_ground_truth.py --gate benchmarks/scorecard_gates.json
 ```
 
-The scorecard compares national historical areas, loss-counter totals and
-timing, and available map holdouts against those references, then exits
-nonzero when a configured gate fails. `scripts/make_map_holdout.py` draws a
+The scorecard prints an executive summary (gate pass/fail status, national series
+verdicts, loss-counter totals/timing, and state-level Olofsson cross-checks) with
+inline reading guides, saves both JSON and Markdown under `output/scorecard/`, and
+exits nonzero when a configured gate fails. `scripts/make_map_holdout.py` draws a
 reference sample stratified by mapped class, labels it from MapBiomas, excludes
 training neighborhoods, and writes the `mapstrat_*.csv` input recognized by
 `validate-map`.
+
+### Amazon Frontier Atlas & Forest & Furrow
+
+- `reports/amazon_atlas/` holds the tracked source for the interactive 25-year Legal
+  Amazon report (see `reports/amazon_atlas/README.md`). Its generated assets and
+  standalone HTML live in `output/amazon-report/site/`:
+
+```sh
+uv run python reports/amazon_atlas/07_page.py                       # rebuild HTML/CSS/JS
+python3 -m http.server 8080 --directory output/amazon-report/site   # view local.html
+```
+
+- `reports/forest_furrow/` builds the updated, Brazil-masked local edition of
+  **Forest & Furrow** (see `reports/forest_furrow/README.md`) into
+  `output/forest-furrow/site/`:
+
+```sh
+uv run python reports/forest_furrow/build.py                        # build assets + HTML
+python3 -m http.server 8081 --directory output/forest-furrow/site   # view index.html
+```
 
 ## Loss counter
 
@@ -473,13 +512,15 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
+python3 benchmarks/validate_benchmarks.py
+(cd web && npm test && npm run build)
 ```
 
-CI syncs the frozen environment, runs both Ruff checks, runs pytest without
-`repo_data` or `network` tests, and reports mypy informationally with
-`continue-on-error` while its baseline is reduced. Pytest registers `slow`,
-`subprocess`, `repo_data`, and `network`; the project configuration excludes
-`network` by default.
+CI syncs the frozen Python environment, enforces Ruff lint/format, `mypy`,
+benchmark validation, and `pytest` without `repo_data` or `network` tests, plus
+a `web` job that runs Vitest and the TypeScript/Vite build. Pytest registers
+`slow`, `subprocess`, `repo_data`, and `network`; the project configuration
+excludes `network` by default.
 
 ## Known limitations
 

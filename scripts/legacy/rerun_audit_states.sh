@@ -15,7 +15,7 @@ STAGE="${STAGE:-1}"
 END_STAGE="${END_STAGE:-6}"
 ONLY="$(printf '%s' "${ONLY:-}" | tr '[:upper:]' '[:lower:]')"
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 mkdir -p "$LOG_DIR"
 
 if [[ ! "$STAGE" =~ ^[1-6]$ ]]; then

@@ -1,7 +1,7 @@
 [project]
 name = "agro-predictor"
 version = "0.1.0"
-description = "Agricultural land-use classification for Mato Grosso do Sul from Brasil Data Cube time series (sits/pysits)"
+description = "Agricultural land-use classification, validation, and vegetation-loss monitoring for all 27 Brazilian states (sits/pysits)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [

@@ -7,7 +7,7 @@
 # script can be relaunched after any interruption and resumes where it stopped.
 # A failing stage records FAIL in status.tsv and moves on to the next state.
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 START=2025-09-14
 END=2026-08-10

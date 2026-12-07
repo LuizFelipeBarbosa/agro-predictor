@@ -9,7 +9,7 @@ if [[ -z "${CAFFEINATED:-}" && "$(uname)" == Darwin ]] && command -v caffeinate 
   CAFFEINATED=1 exec caffeinate -i -s "$0" "$@"
 fi
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 for END in "$@"; do
   d="output/am-$((END - 1))-$END"

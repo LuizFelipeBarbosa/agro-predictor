@@ -5,7 +5,7 @@
 # in-pipeline urban constraint. The six audit-rebuilt states keep their
 # current versions. Idempotent per stage; failures skip to the next state.
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 START=2025-09-14
 END=2026-08-10

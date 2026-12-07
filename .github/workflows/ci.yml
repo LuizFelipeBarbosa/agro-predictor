@@ -19,3 +19,20 @@ jobs:
       - run: uv run mypy
       # No R in CI: the suite is designed so that no test imports pysits.
       - run: uv run pytest -q -m "not repo_data and not network"
+      - run: python3 benchmarks/validate_benchmarks.py
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
