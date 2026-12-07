@@ -59,6 +59,14 @@ def test_v3x_recipe_only_adds_other_crop_and_updates_legend():
     )
 
 
+def test_v4_recipe_adds_calibrated_prior_tau_to_v3():
+    v3 = config.RECIPES["v3"]
+    v4 = config.RECIPES["v4"]
+
+    assert v4.prior_tau == pytest.approx(0.12)
+    assert replace(v4, name=v3.name, prior_tau=v3.prior_tau) == v3
+
+
 def test_full_state_takes_a_state_code():
     goias = config.full_state("GO")
     assert goias.name == "go-2023-2024"

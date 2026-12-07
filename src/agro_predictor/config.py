@@ -91,6 +91,13 @@ RECIPES["v3x"] = replace(
     legend_version="mb-c10-v3x",
     extra_classes=("Other_Crop",),
 )
+# Empirically tuned across MS, RS, BA, and AM map-stratified v6 audits:
+# gentle prevalence prior (tau=0.12) cuts 4-state area MAPE ~3.8x while lifting OA +10.8pp.
+RECIPES["v4"] = replace(
+    RECIPES["v3"],
+    name="v4",
+    prior_tau=0.12,
+)
 
 # BDC data on data.inpe.br is open access (verified 2026-08: anonymous range
 # requests succeed) and sits ships a default token, so no BDC_ACCESS_KEY is

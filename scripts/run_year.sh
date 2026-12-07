@@ -30,7 +30,7 @@ if (( END_YEAR < 2 )); then
   exit 2
 fi
 
-RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v3.env}"
+RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v4.env}"
 if [[ ! -f "$RECIPE_ENV" ]]; then
   printf 'recipe environment file does not exist: %s\n' "$RECIPE_ENV" >&2
   exit 2

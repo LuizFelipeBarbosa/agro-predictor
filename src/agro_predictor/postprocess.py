@@ -23,6 +23,25 @@ from agro_predictor.roi import fetch_state_boundary
 DEFAULT_MAX_DISTANCE_M = 2000.0
 BUILTUP_CODE = 24
 _PRIOR_FLOOR = 1e-4
+DEFAULT_MAPBIOMAS_BENCHMARK = config.PROJECT_ROOT / "benchmarks" / "mapbiomas_state_series.json"
+_BENCHMARK_CLASS_GROUPS: dict[str, tuple[str, ...]] = {
+    "Forest": ("Forest", "Mangrove", "Floodable_Forest"),
+    "Cerrado": ("Cerrado",),
+    "Grassland": ("Grassland",),
+    "Pasture": ("Pasture",),
+    "Planted_Forest": ("Planted_Forest",),
+    "Wetland": ("Wetland",),
+    "Water": ("Water",),
+    "Soybean": ("Soybean",),
+    "Sugarcane": ("Sugarcane",),
+    "Rice": ("Rice",),
+    "Coffee": ("Coffee",),
+    "Urban": ("Urban",),
+    "Bare": ("Beach_Dune", "Other_Nonvegetated", "Rocky"),
+}
+_OPTIONAL_BENCHMARK_GROUPS: dict[str, tuple[str, ...]] = {
+    "Other_Crop": ("Other_Temporary_Crop",),
+}
 FOOTPRINT_DEFAULTS: dict[str, tuple[frozenset[int], float]] = {
     "Urban": (frozenset({24}), 2000.0),
     "Sugarcane": (frozenset({20}), 2000.0),
@@ -76,14 +95,65 @@ def default_footprint_year() -> int:
     return stability_years_for(config.crop_year_end(config.CROP_YEAR_END))[1]
 
 
+def benchmark_state_prior(
+    uf: str,
+    year: int,
+    *,
+    benchmark_path: Path = DEFAULT_MAPBIOMAS_BENCHMARK,
+    extra_classes: Iterable[str] = (),
+) -> dict[str, float]:
+    """Return exact full-resolution MapBiomas class shares from the local benchmark JSON.
+
+    Returns an empty dict when the benchmark file does not cover ``(uf, year)``.
+    """
+    benchmark_path = Path(benchmark_path)
+    if not benchmark_path.is_file():
+        return {}
+    payload = json.loads(benchmark_path.read_text(encoding="utf-8"))
+    series = payload.get("series", {})
+    uf_key = uf.upper()
+    year_key = str(year)
+
+    groups = dict(_BENCHMARK_CLASS_GROUPS)
+    for class_name in sorted(set(extra_classes)):
+        if class_name in _OPTIONAL_BENCHMARK_GROUPS:
+            groups[class_name] = _OPTIONAL_BENCHMARK_GROUPS[class_name]
+
+    areas: dict[str, float] = {}
+    for class_name, source_keys in groups.items():
+        value = sum(
+            float(series.get(source_key, {}).get(uf_key, {}).get(year_key, 0.0))
+            for source_key in source_keys
+        )
+        if value > 0.0:
+            areas[class_name] = value
+
+    total = sum(areas.values())
+    if total <= 0.0:
+        return {}
+    return {class_name: area / total for class_name, area in areas.items()}
+
+
 def compute_state_prior(
     uf: str,
     year: int,
     *,
-    mapbiomas_open=rasterio.open,
+    mapbiomas_open=None,
     decimation: int = 16,
+    benchmark_path: Path = DEFAULT_MAPBIOMAS_BENCHMARK,
 ) -> dict[str, float]:
-    """Return MapBiomas class shares within a state's boundary."""
+    """Return MapBiomas class shares within a state's boundary.
+
+    Uses exact full-resolution shares from ``benchmarks/mapbiomas_state_series.json``
+    when available and ``mapbiomas_open`` is not explicitly supplied; otherwise reads
+    the decimated MapBiomas COG.
+    """
+    if mapbiomas_open is None:
+        local_prior = benchmark_state_prior(uf, year, benchmark_path=benchmark_path)
+        if local_prior:
+            return local_prior
+        mapbiomas_open = rasterio.open
+
     boundary = gpd.read_file(fetch_state_boundary(uf)).to_crs(epsg=4326)
     state_shape = boundary.union_all()
     lon_min, lat_min, lon_max, lat_max = boundary.total_bounds

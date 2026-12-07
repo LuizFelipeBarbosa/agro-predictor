@@ -14,7 +14,7 @@ SWEEP_ATTEMPTS="${SWEEP_ATTEMPTS:-3}"
 SUMMARY="output/year-sweep/all_years_driver.tsv"
 OVERALL_STATUS=0
 
-RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v3.env}"
+RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v4.env}"
 if [[ ! -f "$RECIPE_ENV" ]]; then
   printf 'recipe environment file does not exist: %s\n' "$RECIPE_ENV" >&2
   exit 2
@@ -112,7 +112,7 @@ for END_YEAR in $(seq "${FROM:-2007}" "${TO:-2025}"); do
   for ((attempt = 1; attempt <= SWEEP_ATTEMPTS; attempt++)); do
     printf 'sweep year %s: attempt %d/%d\n' \
       "$END_YEAR" "$attempt" "$SWEEP_ATTEMPTS"
-    run_cmd env DRY_RUN="$DRY_RUN" RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v3.env}" \
+    run_cmd env DRY_RUN="$DRY_RUN" RECIPE_ENV="${RECIPE_ENV:-scripts/recipe_v4.env}" \
       scripts/run_year.sh "$END_YEAR"
     SWEEP_EXIT=$?
 

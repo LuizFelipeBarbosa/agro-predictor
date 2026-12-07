@@ -206,6 +206,49 @@ def test_compute_state_prior_normalizes_mapped_codes_only(monkeypatch, tmp_path)
     assert sum(prior.values()) == pytest.approx(1.0)
 
 
+def test_benchmark_state_prior_sums_subtypes_and_used_by_compute_state_prior(monkeypatch, tmp_path):
+    benchmark_path = tmp_path / "mapbiomas_state_series.json"
+    benchmark_path.write_text(
+        json.dumps(
+            {
+                "series": {
+                    "Forest": {"MS": {"2024": 50.0}},
+                    "Mangrove": {"MS": {"2024": 5.0}},
+                    "Floodable_Forest": {"MS": {"2024": 5.0}},
+                    "Pasture": {"MS": {"2024": 30.0}},
+                    "Beach_Dune": {"MS": {"2024": 4.0}},
+                    "Rocky": {"MS": {"2024": 6.0}},
+                    "Mining": {"MS": {"2024": 99.0}},
+                    "Other_Temporary_Crop": {"MS": {"2024": 20.0}},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    prior = postprocess.benchmark_state_prior("ms", 2024, benchmark_path=benchmark_path)
+    assert prior == pytest.approx({"Forest": 0.6, "Pasture": 0.3, "Bare": 0.1})
+    assert "Other_Crop" not in prior
+
+    prior_with_extra = postprocess.benchmark_state_prior(
+        "MS", 2024, benchmark_path=benchmark_path, extra_classes=("Other_Crop",)
+    )
+    assert prior_with_extra == pytest.approx(
+        {"Forest": 0.5, "Pasture": 0.25, "Bare": 10.0 / 120.0, "Other_Crop": 20.0 / 120.0}
+    )
+
+    def fail_boundary(_uf):
+        raise AssertionError(
+            "network/boundary read should not run when benchmark covers (uf, year)"
+        )
+
+    monkeypatch.setattr(postprocess, "fetch_state_boundary", fail_boundary)
+    assert postprocess.compute_state_prior(
+        "MS", 2024, benchmark_path=benchmark_path
+    ) == pytest.approx(prior)
+    assert postprocess.benchmark_state_prior("MS", 1999, benchmark_path=benchmark_path) == {}
+
+
 def test_apply_class_prior_tau_zero_is_exact_noop(make_run_dir):
     run_dir = make_run_dir(labels=LABELS)
     class_path = _class_path(run_dir)
